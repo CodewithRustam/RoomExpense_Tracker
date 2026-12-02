@@ -100,6 +100,21 @@ namespace Infrastructure.Repositories
                 .ToListAsync();
         }
 
+        public async Task<IReadOnlyList<Expense>> GetRoomExpensesInRangeAsync(int roomId, DateTime startDate, DateTime endDateExclusive)
+        {
+            return await _context.Expenses
+                .AsNoTracking()
+                .Include(e => e.Member)
+                .Include(e => e.ExpenseSplits)
+                .Where(e => e.RoomId == roomId &&
+                            (e.IsDeleted == false || e.IsDeleted == null) &&
+                            e.Date >= startDate && e.Date < endDateExclusive &&
+                            e.Member != null && !e.Member.IsDeleted)
+                .OrderByDescending(e => e.Date)
+                .ThenByDescending(e => e.ExpenseId)
+                .ToListAsync();
+        }
+
         public async Task<IReadOnlyList<string>> GetExpenseMonths(int roomId)
         {
             return await _context.Expenses

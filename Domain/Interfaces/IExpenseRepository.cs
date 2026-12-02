@@ -14,6 +14,8 @@ namespace Domain.Interfaces
 
         Task<IReadOnlyList<Expense>> GetHomeExpenseTrends(int roomId, DateTime startDate);
 
+        Task<IReadOnlyList<Expense>> GetRoomExpensesInRangeAsync(int roomId, DateTime startDate, DateTime endDateExclusive);
+
         Task<IReadOnlyList<string>> GetExpenseMonths(int roomId);
 
         Task<IReadOnlyList<string>> GetExpenseMonthsByUserId(string userId);

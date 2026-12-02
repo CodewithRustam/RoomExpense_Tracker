@@ -398,6 +398,222 @@ namespace Services.Management
             return ApiResponse<List<MonthlyHomeTrendVM>>.SuccessRes(finalTrend, ExpenseMessages.SuccessFetch);
         }
 
+        public async Task<ApiResponse> GetDashboardAnalyticsAsync(int roomId, string range = "6m")
+        {
+            var userId = _currentUser.UserId;
+            if (roomId <= 0 || !await _roomRepo.IsValidRoomAsync(roomId))
+                return ApiResponse.Fail(ExpenseMessages.InvalidRoomId);
+
+            var allMembers = await _memberRepo.GetMembersByRoomId(roomId, userId);
+            var currentMember = allMembers.FirstOrDefault(m => m.ApplicationUserId == userId);
+            if (currentMember == null)
+                return ApiResponse.Fail(ExpenseMessages.MemberNotFound);
+
+            var (normalizedRange, monthCount, periodLabel) = (range ?? "6m").Trim().ToLowerInvariant() switch
+            {
+                "9m" or "9" => ("9m", 9, "Last 9 Months"),
+                "1y" or "12m" or "12" or "1" => ("1y", 12, "Last 1 Year"),
+                _ => ("6m", 6, "Last 6 Months")
+            };
+
+            var todayIst = DateTimeProvider.NowIST;
+            var currentMonthStart = new DateTime(todayIst.Year, todayIst.Month, 1);
+            var currentStart = currentMonthStart.AddMonths(-(monthCount - 1));
+            var endExclusive = currentMonthStart.AddMonths(1);
+            var prevStart = currentStart.AddMonths(-monthCount);
+
+            var allExpenses = await _expenseRepo.GetRoomExpensesInRangeAsync(roomId, prevStart, endExclusive);
+            var currentExpenses = allExpenses.Where(e => e.Date >= currentStart && e.Date < endExclusive).ToList();
+            var previousExpenses = allExpenses.Where(e => e.Date >= prevStart && e.Date < currentStart).ToList();
+
+            decimal totalSpent = currentExpenses.Sum(e => e.Amount);
+            decimal previousTotal = previousExpenses.Sum(e => e.Amount);
+            decimal? percentageChange = previousTotal > 0
+                ? Math.Round(((totalSpent - previousTotal) / previousTotal) * 100m, 1)
+                : null;
+
+            var trend = BuildTrendPoints(currentExpenses, currentStart, todayIst, monthCount, currentMember.MemberId);
+            var categories = BuildCategoryBreakdown(currentExpenses, totalSpent);
+            var members = BuildMemberBreakdown(currentExpenses, allMembers, currentMember.MemberId);
+
+            var yourMemberStat = members.FirstOrDefault(m => m.IsCurrentUser);
+            decimal yourTotalPaid = yourMemberStat?.TotalPaid ?? 0m;
+            decimal yourTotalShare = yourMemberStat?.FairShare ?? 0m;
+
+            var peakBucket = trend.Where(t => t.Total > 0).OrderByDescending(t => t.Total).FirstOrDefault();
+            decimal divisor = monthCount;
+
+            var recentExpenses = currentExpenses
+                .Take(8)
+                .Select(e => new DashboardRecentExpenseVM
+                {
+                    ExpenseId = e.ExpenseId,
+                    Item = e.Item ?? string.Empty,
+                    Category = string.IsNullOrWhiteSpace(e.Category) ? "General" : e.Category!,
+                    IconName = CategoryMapper.GetIconForCategory(e.Category ?? string.Empty),
+                    Amount = e.Amount,
+                    Date = e.Date,
+                    PayerName = e.Member?.Name ?? "Unknown",
+                    SplitType = e.SplitType.ToString()
+                })
+                .ToList();
+
+            var roomName = (await _roomRepo.GetRoomNameAsync(roomId)) ?? string.Empty;
+
+            var response = new DashboardAnalyticsResponse
+            {
+                RoomId = roomId,
+                RoomName = roomName,
+                Range = normalizedRange,
+                PeriodLabel = periodLabel,
+                TotalSpent = Math.Round(totalSpent, 2),
+                PreviousPeriodTotal = Math.Round(previousTotal, 2),
+                PercentageChange = percentageChange,
+                YourTotalPaid = Math.Round(yourTotalPaid, 2),
+                YourTotalShare = Math.Round(yourTotalShare, 2),
+                YourPeriodNet = Math.Round(yourTotalPaid - yourTotalShare, 2),
+                ExpenseCount = currentExpenses.Count,
+                AverageSpend = Math.Round(totalSpent / divisor, 2),
+                PeakPeriodLabel = peakBucket?.TooltipLabel ?? string.Empty,
+                PeakPeriodAmount = peakBucket?.Total ?? 0m,
+                Trend = trend,
+                Categories = categories,
+                Members = members,
+                RecentExpenses = recentExpenses
+            };
+
+            return ApiResponse<DashboardAnalyticsResponse>.SuccessRes(response, ExpenseMessages.SuccessFetch);
+        }
+
+        private static List<DashboardTrendPointVM> BuildTrendPoints(
+            List<Expense> expenses,
+            DateTime currentStart,
+            DateTime todayIst,
+            int monthCount,
+            int currentMemberId)
+        {
+            var points = new List<DashboardTrendPointVM>(monthCount);
+            bool spansMultipleYears = currentStart.Year != todayIst.Year;
+            var groupedMonths = expenses
+                .GroupBy(e => (e.Date.Year, e.Date.Month))
+                .ToDictionary(g => g.Key, g => g.ToList());
+
+            for (int i = 0; i < monthCount; i++)
+            {
+                var monthDate = currentStart.AddMonths(i);
+                groupedMonths.TryGetValue((monthDate.Year, monthDate.Month), out var monthExpenses);
+                points.Add(new DashboardTrendPointVM
+                {
+                    Label = spansMultipleYears
+                        ? monthDate.ToString("MMM ''yy", CultureInfo.InvariantCulture)
+                        : monthDate.ToString("MMM", CultureInfo.InvariantCulture),
+                    TooltipLabel = monthDate.ToString("MMMM yyyy", CultureInfo.InvariantCulture),
+                    Total = monthExpenses?.Sum(e => e.Amount) ?? 0m,
+                    YourPaid = monthExpenses?.Where(e => e.MemberId == currentMemberId).Sum(e => e.Amount) ?? 0m,
+                    ExpenseCount = monthExpenses?.Count ?? 0
+                });
+            }
+
+            return points;
+        }
+
+        private static List<DashboardCategoryVM> BuildCategoryBreakdown(List<Expense> expenses, decimal totalSpent)
+        {
+            if (expenses.Count == 0)
+                return new List<DashboardCategoryVM>();
+
+            return expenses
+                .GroupBy(e => string.IsNullOrWhiteSpace(e.Category) ? "General" : e.Category!.Trim())
+                .Select(g =>
+                {
+                    decimal catTotal = g.Sum(e => e.Amount);
+                    return new DashboardCategoryVM
+                    {
+                        CategoryName = g.Key,
+                        TotalAmount = Math.Round(catTotal, 2),
+                        Percentage = totalSpent > 0 ? Math.Round((catTotal / totalSpent) * 100m, 1) : 0m,
+                        Count = g.Count(),
+                        IconName = CategoryMapper.GetIconForCategory(g.Key)
+                    };
+                })
+                .OrderByDescending(c => c.TotalAmount)
+                .ToList();
+        }
+
+        private static List<DashboardMemberVM> BuildMemberBreakdown(
+            List<Expense> expenses,
+            IReadOnlyList<Member> allMembers,
+            int currentMemberId)
+        {
+            var paidByMember = new Dictionary<int, decimal>();
+            var countByMember = new Dictionary<int, int>();
+            var fairShareByMember = new Dictionary<int, decimal>();
+
+            foreach (var m in allMembers)
+            {
+                paidByMember[m.MemberId] = 0m;
+                countByMember[m.MemberId] = 0;
+                fairShareByMember[m.MemberId] = 0m;
+            }
+
+            foreach (var exp in expenses)
+            {
+                paidByMember[exp.MemberId] = paidByMember.GetValueOrDefault(exp.MemberId) + exp.Amount;
+                countByMember[exp.MemberId] = countByMember.GetValueOrDefault(exp.MemberId) + 1;
+
+                if (exp.ExpenseSplits != null && exp.ExpenseSplits.Count > 0)
+                {
+                    foreach (var split in exp.ExpenseSplits)
+                    {
+                        fairShareByMember[split.MemberId] = fairShareByMember.GetValueOrDefault(split.MemberId) + split.OwedAmount;
+                    }
+                }
+                else
+                {
+                    var eligible = allMembers.Where(m =>
+                        !m.IsPending &&
+                        m.JoinedDate.Date <= exp.Date.Date &&
+                        (m.LeftDate == null || m.LeftDate.Value.Date >= exp.Date.Date)).ToList();
+
+                    if (eligible.Count == 0) eligible = allMembers.Where(m => !m.IsPending).ToList();
+                    if (eligible.Count == 0) eligible = allMembers.ToList();
+
+                    int count = eligible.Count;
+                    if (count > 0)
+                    {
+                        decimal equalShare = Math.Round(exp.Amount / count, 2);
+                        decimal remainder = exp.Amount - (equalShare * count);
+                        for (int i = 0; i < count; i++)
+                        {
+                            int mId = eligible[i].MemberId;
+                            fairShareByMember[mId] = fairShareByMember.GetValueOrDefault(mId) + equalShare + (i == 0 ? remainder : 0m);
+                        }
+                    }
+                }
+            }
+
+            return allMembers
+                .Where(m => !m.IsPending || paidByMember.GetValueOrDefault(m.MemberId) > 0 || fairShareByMember.GetValueOrDefault(m.MemberId) > 0)
+                .Select(m =>
+                {
+                    decimal paid = Math.Round(paidByMember.GetValueOrDefault(m.MemberId), 2);
+                    decimal share = Math.Round(fairShareByMember.GetValueOrDefault(m.MemberId), 2);
+                    return new DashboardMemberVM
+                    {
+                        MemberId = m.MemberId,
+                        MemberName = m.Name ?? "Member",
+                        TotalPaid = paid,
+                        FairShare = share,
+                        NetAmount = Math.Round(paid - share, 2),
+                        ExpenseCount = countByMember.GetValueOrDefault(m.MemberId),
+                        IsCurrentUser = m.MemberId == currentMemberId
+                    };
+                })
+                .OrderByDescending(m => m.TotalPaid)
+                .ThenBy(m => m.MemberName)
+                .ToList();
+        }
+
         private DateTime ParseTargetMonth(string? month)
         {
             if (string.IsNullOrEmpty(month)) return new DateTime(DateTimeProvider.NowIST.Year, DateTimeProvider.NowIST.Month, 1);

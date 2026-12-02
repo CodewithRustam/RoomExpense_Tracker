@@ -11,5 +11,6 @@
         Task<IReadOnlyList<string>> GetExpenseMonthsByUserId();
         Task<ApiResponse> DeleteExpense(int expenseId);
         Task<ApiResponse> GetHomeExpenseTrends(int roomId);
+        Task<ApiResponse> GetDashboardAnalyticsAsync(int roomId, string range = "6m");
     }
 }

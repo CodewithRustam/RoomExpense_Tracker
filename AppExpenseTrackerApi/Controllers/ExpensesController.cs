@@ -126,6 +126,13 @@ namespace AppExpenseTracker.Controllers
             return Ok(apiResponse);
         }
 
+        [HttpGet("dashboard-analytics")]
+        public async Task<IActionResult> GetDashboardAnalytics(int roomId, [FromQuery] string range = "6m")
+        {
+            ApiResponse apiResponse = await _expenseServices.GetDashboardAnalyticsAsync(roomId, range);
+            return apiResponse.Success ? Ok(apiResponse) : BadRequest(apiResponse);
+        }
+
         #region Helpers
 
         // DRY optimization: Centralized validation parsing
