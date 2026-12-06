@@ -1,14 +1,9 @@
-using ExpenseTrakcerHepler;
-
 namespace Infrastructure.Repositories
 {
     public class ExpensesRepository : Repository<Expense>, IExpenseRepository
     {
-        private readonly IMemoryCache _cache;
-
-        public ExpensesRepository(AppDbContext context, IMemoryCache cache) : base(context)
+        public ExpensesRepository(AppDbContext context) : base(context)
         {
-            _cache = cache ?? throw new ArgumentNullException(nameof(cache));
         }
 
         /// <summary>
@@ -155,14 +150,6 @@ namespace Infrastructure.Repositories
         /// </summary>
         public async Task<(IReadOnlyList<MemberExpensesDto> Members, IReadOnlyList<CategoryExpenseDto> Categories, IReadOnlyList<CategoryExpenseDto> TopSpends)> GetMonthlyExpensesTrendAsync(int roomId, DateTime targetMonth)
         {
-            string cacheKey = $"MonthlyExpensesTrend_{roomId}_{targetMonth:yyyyMM}";
-            var currentMonth = new DateTime(DateTimeProvider.NowIST.Year, DateTimeProvider.NowIST.Month, 1);
-
-            if (targetMonth != currentMonth && _cache.TryGetValue(cacheKey, out (IReadOnlyList<MemberExpensesDto>, IReadOnlyList<CategoryExpenseDto>, IReadOnlyList<CategoryExpenseDto>) cachedData))
-            {
-                return cachedData;
-            }
-
             var connection = _context.Database.GetDbConnection();
 
             using var multi = await connection.QueryMultipleAsync(
@@ -174,17 +161,7 @@ namespace Infrastructure.Repositories
             var categories = (await multi.ReadAsync<CategoryExpenseDto>()).ToList();
             var topSpends = (await multi.ReadAsync<CategoryExpenseDto>()).ToList();
 
-            var result = (members, categories, topSpends);
-
-            if (targetMonth != currentMonth)
-            {
-                _cache.Set(cacheKey, result, new MemoryCacheEntryOptions
-                {
-                    AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(12)
-                });
-            }
-
-            return result;
+            return (members, categories, topSpends);
         }
 
         public async Task<decimal> GetTotalRoomExpenses(int roomId, DateTime start, DateTime end)

@@ -57,7 +57,7 @@ namespace Services.Management
                 return ApiResponse.Fail(ExpenseMessages.MemberNotFound);
             }
 
-            if (_rateLimitService.IsRateLimited(userId, 5, TimeSpan.FromMinutes(1)))
+            if (_rateLimitService.IsRateLimited($"RateLimit_AddExpense_{userId}", 5, TimeSpan.FromMinutes(1)))
                 return ApiResponse.Fail(ExpenseMessages.RateLimitExceeded);
 
             var expense = _mapper.MapToExpense(model, memberId);
@@ -110,7 +110,7 @@ namespace Services.Management
                 return ApiResponse.Fail(ExpenseMessages.SaveFailed);
             }
 
-            _cacheService.ClearCachesOnAddOrUpdate(model.RoomId, model.Date, userId, memberId);
+            _cacheService.ClearCachesOnAddOrUpdate(model.RoomId, model.Date, roomMembers.Select(m => m.ApplicationUserId).Append(userId));
             _notificationService.FireAndForgetExpenseNotification(expense, userId, _currentUser.UserName!);
 
             return ApiResponse.SuccessRes(ExpenseMessages.SuccessAdd);
@@ -118,12 +118,19 @@ namespace Services.Management
 
         public async Task<ApiResponse> UpdateExpenses(ExpenseViewModel model)
         {
-            if (await _settlementRepo.IsMonthSettledForRoomAsync(model.RoomId, model.Date))
-                return ApiResponse.Fail(ExpenseMessages.MonthSettled);
-
             var existingExpense = await _expenseRepo.GetByIdAsync(model.ExpenseId ?? 0);
             if (existingExpense == null)
                 return ApiResponse.Fail(ExpenseMessages.ExpenseNotFound);
+
+            if (model.RoomId > 0 && model.RoomId != existingExpense.RoomId)
+                return ApiResponse.Fail(ExpenseMessages.InvalidRoomId);
+
+            int roomId = existingExpense.RoomId;
+            var previousDate = existingExpense.Date;
+
+            if (await _settlementRepo.IsMonthSettledForRoomAsync(roomId, model.Date) ||
+                await _settlementRepo.IsMonthSettledForRoomAsync(roomId, previousDate))
+                return ApiResponse.Fail(ExpenseMessages.MonthSettled);
 
             existingExpense.Item = model.Item?.Trim();
             existingExpense.Amount = model.Amount;
@@ -139,7 +146,7 @@ namespace Services.Management
                 splitRepo.Delete(oldSplit);
             }
 
-            var roomMembers = await _memberRepo.GetMembersByRoomId(model.RoomId, _currentUser.UserId);
+            var roomMembers = await _memberRepo.GetMembersByRoomId(roomId, _currentUser.UserId);
             var eligibleMembers = roomMembers.Where(m =>
                 !m.IsPending &&
                 m.JoinedDate.Date <= model.Date.Date &&
@@ -192,7 +199,11 @@ namespace Services.Management
             if (await _uow.SaveAsync() <= 0)
                 return ApiResponse.Fail(ExpenseMessages.UpdateFailed);
 
-            _cacheService.ClearCachesOnAddOrUpdate(model.RoomId, model.Date, _currentUser.UserId!, model.MemberId);
+            _cacheService.ClearCachesOnAddOrUpdate(
+                roomId,
+                model.Date,
+                roomMembers.Select(m => m.ApplicationUserId).Append(_currentUser.UserId),
+                previousDate);
             _notificationService.FireAndForgetExpenseNotification(existingExpense, _currentUser.UserId!, _currentUser.UserName!, isUpdate: true);
 
             return ApiResponse.SuccessRes(ExpenseMessages.SuccessUpdate);
@@ -222,8 +233,10 @@ namespace Services.Management
             if (await _uow.SaveAsync() <= 0)
                 return ApiResponse.Fail(ExpenseMessages.DeleteFailed);
 
+            var roomMembers = await _memberRepo.GetMembersByRoomId(expense.RoomId, userId);
+
             _rateLimitService.IncrementDailyDeleteLimit(userId);
-            _cacheService.ClearCachesOnDelete(expense.RoomId, expense.Date, userId);
+            _cacheService.ClearCachesOnDelete(expense.RoomId, expense.Date, roomMembers.Select(m => m.ApplicationUserId).Append(userId));
 
             return ApiResponse.SuccessRes(ExpenseMessages.SuccessDelete);
         }
@@ -291,6 +304,8 @@ namespace Services.Management
             if (_cacheService.TryGetMonthlyTrend(roomId, targetMonth, out var cachedResponse))
                 return ApiResponse<MonthlyExpensesTrendResponse>.SuccessRes(cachedResponse!, ExpenseMessages.SuccessFetch);
 
+            long epoch = _cacheService.GetMonthlyTrendEpoch(roomId, targetMonth);
+
             var (memberDtos, categoryDtos, topSpendsDtos) = await _expenseRepo.GetMonthlyExpensesTrendAsync(roomId, targetMonth);
 
             if (memberDtos.Count == 0 && categoryDtos.Count == 0 && topSpendsDtos.Count == 0)
@@ -305,7 +320,7 @@ namespace Services.Management
                 TopSpends = topSpendsDtos.Select(t => new TopSpend { CategoryName = t.Category, MonthlyTotals = new List<decimal> { t.TotalAmount }, TotalAmount = t.TotalAmount, IconName = CategoryMapper.GetIconForCategory(t.Category) }).ToList()
             };
 
-            _cacheService.SetMonthlyTrend(roomId, targetMonth, response);
+            _cacheService.SetMonthlyTrend(roomId, targetMonth, response, epoch);
             return ApiResponse<MonthlyExpensesTrendResponse>.SuccessRes(response, ExpenseMessages.SuccessFetch);
         }
 
@@ -364,13 +379,15 @@ namespace Services.Management
             if (_cacheService.TryGetUserExpenses(userId, targetMonth, out var cachedExpenses))
                 return ApiResponse<List<UserExpenseResponse>>.SuccessRes(cachedExpenses!, ExpenseMessages.SuccessFetch);
 
+            long epoch = _cacheService.GetUserExpensesEpoch(userId, targetMonth);
+
             var expenses = await _expenseRepo.GetUserExpenses(userId, targetMonth);
             if (expenses.Count == 0)
                 return ApiResponse.Fail(ExpenseMessages.ExpenseNotFound);
 
             var response = _mapper.MapToUserExpenseResponses(expenses, userId);
 
-            _cacheService.SetUserExpenses(userId, targetMonth, response);
+            _cacheService.SetUserExpenses(userId, targetMonth, response, epoch);
             return ApiResponse<List<UserExpenseResponse>>.SuccessRes(response, ExpenseMessages.SuccessFetch);
         }
 

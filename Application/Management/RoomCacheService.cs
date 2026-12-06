@@ -2,29 +2,67 @@
 {
     public class RoomCacheService : IRoomCacheService
     {
-        private readonly IMemoryCache _cache;
+        private static readonly TimeSpan RoomsCacheTtl = TimeSpan.FromDays(30);
+        private readonly IAppCacheStore _cacheStore;
 
-        public RoomCacheService(IMemoryCache cache)
+        public RoomCacheService(IAppCacheStore cacheStore)
         {
-            _cache = cache ?? throw new ArgumentNullException(nameof(cache));
+            _cacheStore = cacheStore ?? throw new ArgumentNullException(nameof(cacheStore));
+        }
+
+        public long GetRoomsEpoch(string userId)
+        {
+            if (string.IsNullOrWhiteSpace(userId))
+                return 0;
+
+            return _cacheStore.GetEpoch(CacheHelper.GetRoomsUserKey(userId));
         }
 
         public bool TryGetRooms(string userId, out IEnumerable<RoomResponse>? rooms)
         {
-            string cacheKey = CacheHelper.GetRoomsUserKey(userId);
-            return _cache.TryGetValue(cacheKey, out rooms);
+            if (string.IsNullOrWhiteSpace(userId))
+            {
+                rooms = null;
+                return false;
+            }
+
+            if (_cacheStore.TryGetValue<IReadOnlyList<RoomResponse>>(CacheHelper.GetRoomsUserKey(userId), out var cached) && cached != null)
+            {
+                rooms = cached;
+                return true;
+            }
+
+            rooms = null;
+            return false;
         }
 
-        public void SetRooms(string userId, IEnumerable<RoomResponse> rooms)
+        public void SetRooms(string userId, IEnumerable<RoomResponse> rooms, long? expectedEpoch = null)
         {
-            string cacheKey = CacheHelper.GetRoomsUserKey(userId);
-            _cache.Set(cacheKey, rooms, TimeSpan.FromDays(30));
+            if (string.IsNullOrWhiteSpace(userId) || rooms == null)
+                return;
+
+            var snapshot = rooms.ToList().AsReadOnly();
+            _cacheStore.Set(CacheHelper.GetRoomsUserKey(userId), (IReadOnlyList<RoomResponse>)snapshot, RoomsCacheTtl, expectedEpoch);
         }
 
         public void ClearRoomsCache(string userId)
         {
-            string cacheKey = CacheHelper.GetRoomsUserKey(userId);
-            _cache.Remove(cacheKey);
+            if (string.IsNullOrWhiteSpace(userId))
+                return;
+
+            _cacheStore.Invalidate(CacheHelper.GetRoomsUserKey(userId));
+        }
+
+        public void ClearRoomsCache(IEnumerable<string?> userIds)
+        {
+            if (userIds == null)
+                return;
+
+            var keys = userIds
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Select(id => CacheHelper.GetRoomsUserKey(id!));
+
+            _cacheStore.InvalidateRange(keys);
         }
     }
 }

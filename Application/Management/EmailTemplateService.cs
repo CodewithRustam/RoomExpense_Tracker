@@ -27,16 +27,20 @@ namespace Services.Management
 
         private Lazy<Task<IReadOnlyDictionary<string, CachedEmailTemplate>>> CreateLazyInitializer()
         {
-            return new Lazy<Task<IReadOnlyDictionary<string, CachedEmailTemplate>>>(
-                () => LoadTemplatesFromDbAsync(),
+            Lazy<Task<IReadOnlyDictionary<string, CachedEmailTemplate>>>? lazy = null;
+            lazy = new Lazy<Task<IReadOnlyDictionary<string, CachedEmailTemplate>>>(
+                () => LoadTemplatesFromDbAsync(lazy!),
                 LazyThreadSafetyMode.ExecutionAndPublication
             );
+            return lazy;
         }
 
         /// <summary>
         /// Lazily queries the database for all active templates inside an isolated service scope.
+        /// Resets the lazy initializer on transient DB errors so recovery does not remain cached as empty.
         /// </summary>
-        private async Task<IReadOnlyDictionary<string, CachedEmailTemplate>> LoadTemplatesFromDbAsync()
+        private async Task<IReadOnlyDictionary<string, CachedEmailTemplate>> LoadTemplatesFromDbAsync(
+            Lazy<Task<IReadOnlyDictionary<string, CachedEmailTemplate>>> ownerLazy)
         {
             try
             {
@@ -58,7 +62,16 @@ namespace Services.Management
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Failed to load email templates from database. In-memory fallbacks will be used.");
+                _logger.LogError(ex, "Failed to load email templates from database. In-memory fallbacks will be used for this attempt.");
+
+                lock (_syncLock)
+                {
+                    if (ReferenceEquals(_lazyTemplates, ownerLazy))
+                    {
+                        _lazyTemplates = CreateLazyInitializer();
+                    }
+                }
+
                 return new Dictionary<string, CachedEmailTemplate>(StringComparer.OrdinalIgnoreCase);
             }
         }
@@ -86,7 +99,13 @@ namespace Services.Management
 
         public async Task<(string Subject, string Body)> RenderEmailAsync(string templateKey, IDictionary<string, string> placeholders)
         {
-            var templateDict = await _lazyTemplates.Value;
+            Lazy<Task<IReadOnlyDictionary<string, CachedEmailTemplate>>> currentLazy;
+            lock (_syncLock)
+            {
+                currentLazy = _lazyTemplates;
+            }
+
+            var templateDict = await currentLazy.Value;
 
             if (templateDict.TryGetValue(templateKey, out var cachedTemplate))
             {

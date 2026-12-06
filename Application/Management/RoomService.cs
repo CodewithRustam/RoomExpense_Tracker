@@ -1,9 +1,3 @@
-using Services.Management.AuthService;
-using Infrastructure.Email;
-using Microsoft.Extensions.Configuration;
-using ExpenseTrakcerHepler;
-using Domain.Entities;
-
 namespace Services.Management
 {
     public class RoomService : IRoomServices
@@ -16,6 +10,7 @@ namespace Services.Management
 
         private readonly IRoomMapper _mapper;
         private readonly IRoomCacheService _cacheService;
+        private readonly IExpenseCacheService _expenseCacheService;
         private readonly AppDbContext _context;
         private readonly IEmailSender _emailSender;
         private readonly IConfiguration _configuration;
@@ -30,6 +25,7 @@ namespace Services.Management
             UserManager<ApplicationUser> userManager,
             IRoomMapper mapper,
             IRoomCacheService cacheService,
+            IExpenseCacheService expenseCacheService,
             IEmailSender emailSender,
             IConfiguration configuration,
             IEmailTemplateService emailTemplateService)
@@ -41,6 +37,7 @@ namespace Services.Management
             _userManager = userManager;
             _mapper = mapper;
             _cacheService = cacheService;
+            _expenseCacheService = expenseCacheService;
             _context = context;
             _emailSender = emailSender;
             _configuration = configuration;
@@ -54,11 +51,13 @@ namespace Services.Management
             if (_cacheService.TryGetRooms(userId!, out var cachedRooms))
                 return cachedRooms!.ToList();
 
+            long epoch = _cacheService.GetRoomsEpoch(userId!);
+
             var rooms = await _roomRepository.GetRoomsForCurrentUser(userId);
 
             var roomResponses = _mapper.MapToRoomResponses(rooms).ToList();
 
-            _cacheService.SetRooms(userId!, roomResponses);
+            _cacheService.SetRooms(userId!, roomResponses, epoch);
 
             return roomResponses;
         }
@@ -120,6 +119,7 @@ namespace Services.Management
                 _context.Members.Add(creatorMember);
 
                 var invitationsToSend = new List<(string Email, string Name, string Token)>();
+                var affectedUserIds = new List<string?> { currentUserId };
 
                 if (viewModel.Members != null && viewModel.Members.Any())
                 {
@@ -130,6 +130,10 @@ namespace Services.Management
                         var normalizedEmail = invitee.Email.Trim().ToLowerInvariant();
                         var inviteeName = string.IsNullOrWhiteSpace(invitee.Name) ? "Friend" : invitee.Name.Trim();
                         var existingUser = await _userManager.FindByEmailAsync(normalizedEmail);
+                        if (existingUser != null)
+                        {
+                            affectedUserIds.Add(existingUser.Id);
+                        }
 
                         var pendingMember = new Member
                         {
@@ -165,7 +169,7 @@ namespace Services.Management
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
 
-                _cacheService.ClearRoomsCache(currentUserId);
+                _cacheService.ClearRoomsCache(affectedUserIds);
 
                 // Dispatch invitation emails asynchronously
                 var baseUrl = _configuration["FrontendSettings:BaseUrl"] ?? "https://splitx-exp.netlify.app";
@@ -236,9 +240,12 @@ namespace Services.Management
             string token = Guid.NewGuid().ToString("N");
             string inviteeName = string.IsNullOrWhiteSpace(viewModel.Name) ? (existingMember?.Name ?? "Friend") : viewModel.Name.Trim();
 
+            string? addedExistingUserId = null;
+
             try
             {
                 var existingUser = await _userManager.FindByEmailAsync(normalizedEmail);
+                addedExistingUserId = existingUser?.Id;
 
                 if (existingMember == null)
                 {
@@ -294,10 +301,11 @@ namespace Services.Management
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
 
-                foreach (var member in room.Members.Where(m => !string.IsNullOrEmpty(m.ApplicationUserId)))
-                {
-                    _cacheService.ClearRoomsCache(member.ApplicationUserId!);
-                }
+                _cacheService.ClearRoomsCache(
+                    room.Members
+                        .Select(m => m.ApplicationUserId)
+                        .Append(addedExistingUserId)
+                        .Append(currentUserId));
             }
             catch (Exception ex)
             {
@@ -352,16 +360,12 @@ namespace Services.Management
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
 
-                var member = await _context.Members.FindAsync(memberId);
-                if (member != null && !string.IsNullOrEmpty(member.ApplicationUserId))
-                {
-                    _cacheService.ClearRoomsCache(member.ApplicationUserId);
-                }
+                var affectedUserIds = await _context.Members
+                    .Where(m => m.RoomId == roomId && !string.IsNullOrEmpty(m.ApplicationUserId))
+                    .Select(m => m.ApplicationUserId)
+                    .ToListAsync();
 
-                foreach (var memberData in _context.Members.Where(m => m.RoomId == roomId && !string.IsNullOrEmpty(m.ApplicationUserId)))
-                {
-                    _cacheService.ClearRoomsCache(memberData.ApplicationUserId!);
-                }
+                _cacheService.ClearRoomsCache(affectedUserIds.Append(membership.ApplicationUserId));
                 return ApiResponse.SuccessRes("Member removed successfully.");
             }
             catch (Exception)
@@ -417,6 +421,7 @@ namespace Services.Management
 
             var invitation = await _context.RoomInvitations
                 .Include(i => i.Room)
+                    .ThenInclude(r => r.Members)
                 .FirstOrDefaultAsync(i => i.Token == token);
 
             if (invitation == null)
@@ -494,7 +499,10 @@ namespace Services.Management
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
 
-                _cacheService.ClearRoomsCache(currentUserId);
+                _cacheService.ClearRoomsCache(
+                    invitation.Room.Members
+                        .Select(m => m.ApplicationUserId)
+                        .Append(currentUserId));
 
                 return ApiResponse<int>.SuccessRes(invitation.RoomId, $"You have successfully joined '{invitation.Room.Name}'!");
             }
@@ -548,6 +556,12 @@ namespace Services.Management
                     .Select(m => m.ApplicationUserId)
                     .ToListAsync();
 
+                var affectedMonths = await _context.Expenses
+                    .Where(e => e.RoomId == roomId)
+                    .Select(e => new { e.Date.Year, e.Date.Month })
+                    .Distinct()
+                    .ToListAsync();
+
                 foreach (var member in room.Members)
                 {
                     member.IsDeleted = true;
@@ -557,10 +571,10 @@ namespace Services.Management
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
 
-                foreach (var userId in applicationUserIds)
-                {
-                    _cacheService.ClearRoomsCache(userId!);
-                }
+                _expenseCacheService.ClearCachesOnRoomDeleted(
+                    roomId,
+                    applicationUserIds,
+                    affectedMonths.Select(m => new DateTime(m.Year, m.Month, 1)));
 
                 return ApiResponse.SuccessRes("Room deleted successfully.");
             }

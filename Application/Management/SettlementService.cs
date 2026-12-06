@@ -118,7 +118,7 @@ namespace Services.Management
 
                 if (newSettlement.SettlementId > 0)
                 {
-                    _cacheService.ClearCachesAfterSettlement(roomId, payer.MemberId, receiver.MemberId, userId!, settlementMonth);
+                    _cacheService.ClearCachesAfterSettlement(roomId, allMembers.Select(m => m.ApplicationUserId).Append(userId), settlementMonth);
 
                     _notificationService.FireAndForgetSettlementEmail(
                         roomId,

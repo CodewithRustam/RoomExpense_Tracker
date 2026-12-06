@@ -118,6 +118,7 @@ namespace AppExpenseTrackerApi
                 builder.Services.AddSingleton<ISettlementCalculatorService, SettlementCalculatorService>();
 
                 // 3. Cache Services (Singletons)
+                builder.Services.AddSingleton<IAppCacheStore, AppCacheStore>();
                 builder.Services.AddSingleton<IRoomCacheService, RoomCacheService>();
                 builder.Services.AddSingleton<IExpenseCacheService, ExpenseCacheService>();
                 builder.Services.AddSingleton<ISettlementCacheService, SettlementCacheService>();
@@ -157,7 +158,7 @@ namespace AppExpenseTrackerApi
                 {
                     options.AddPolicy("AllowIonic", policy =>
                     {
-                        policy.WithOrigins("https://localhost", "http://localhost:8100", "https://splitx-exp.netlify.app", "https://expense-tracker-extu.onrender.com")
+                        policy.WithOrigins("https://localhost", "http://localhost:8100", "http://localhost:8090", "https://splitx-exp.netlify.app", "https://expense-tracker-extu.onrender.com")
                               .AllowAnyHeader()
                               .AllowAnyMethod()
                               .AllowCredentials();
