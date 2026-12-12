@@ -1,61 +1,85 @@
-﻿using Infrastructure.Repositories;
-using Microsoft.Extensions.DependencyInjection;
-using System.Collections;
+﻿using System.Collections.Concurrent;
 using System.Reflection;
+using Infrastructure.Repositories;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Infrastructure
 {
     public class UnitOfWork : IUnitOfWork
     {
+        private static readonly ConcurrentDictionary<Type, Type?> CustomRepositoryTypes = new();
         private readonly AppDbContext _context;
-        private readonly IConfiguration _config;
-        private readonly IMemoryCache _cache;
-        private Hashtable? _repositories;
-        private readonly IServiceProvider _serviceProvider; 
-        public UnitOfWork(AppDbContext context, IConfiguration config, IMemoryCache cache, IServiceProvider serviceProvider)
+        private readonly IServiceProvider _serviceProvider;
+        private readonly Dictionary<Type, object> _repositories = new();
+        private IDbContextTransaction? _currentTransaction;
+
+        public UnitOfWork(AppDbContext context, IServiceProvider serviceProvider)
         {
-            _context = context;
-            _config = config;
-            _cache = cache;
-            _serviceProvider = serviceProvider; 
+            _context = context ?? throw new ArgumentNullException(nameof(context));
+            _serviceProvider = serviceProvider ?? throw new ArgumentNullException(nameof(serviceProvider));
         }
 
         public IRepository<TEntity> Repository<TEntity>() where TEntity : class
         {
-            _repositories ??= new Hashtable();
-            var typeName = typeof(TEntity).Name;
+            var entityType = typeof(TEntity);
 
-            if (!_repositories.ContainsKey(typeName))
+            if (!_repositories.TryGetValue(entityType, out var repositoryInstance))
             {
-                // Find the custom repo (e.g., ExpensesRepository)
-                var customRepoType = Assembly.GetExecutingAssembly()
-                    .GetTypes()
-                    .FirstOrDefault(t => typeof(IRepository<TEntity>).IsAssignableFrom(t)
-                                         && !t.IsInterface
-                                         && !t.IsAbstract);
-
-                object repositoryInstance;
+                var customRepoType = CustomRepositoryTypes.GetOrAdd(entityType, static t =>
+                    Assembly.GetExecutingAssembly()
+                        .GetTypes()
+                        .FirstOrDefault(candidate => typeof(IRepository<>).MakeGenericType(t).IsAssignableFrom(candidate)
+                                                     && !candidate.IsInterface
+                                                     && !candidate.IsAbstract));
 
                 if (customRepoType != null)
                 {
-                    // ActivatorUtilities uses _serviceProvider to find IMemoryCache and IConfiguration
-                    // and manually passes _context as the third required piece.
                     repositoryInstance = ActivatorUtilities.CreateInstance(_serviceProvider, customRepoType, _context);
                 }
                 else
                 {
-                    var genericRepoType = typeof(Repository<>).MakeGenericType(typeof(TEntity));
+                    var genericRepoType = typeof(Repository<>).MakeGenericType(entityType);
                     repositoryInstance = ActivatorUtilities.CreateInstance(_serviceProvider, genericRepoType, _context);
                 }
 
-                _repositories.Add(typeName, repositoryInstance);
+                _repositories[entityType] = repositoryInstance;
             }
 
-            return (IRepository<TEntity>)_repositories[typeName]!;
+            return (IRepository<TEntity>)repositoryInstance;
+        }
+
+        public async Task BeginTransactionAsync()
+        {
+            _currentTransaction ??= await _context.Database.BeginTransactionAsync();
+        }
+
+        public async Task CommitTransactionAsync()
+        {
+            if (_currentTransaction != null)
+            {
+                await _currentTransaction.CommitAsync();
+                await _currentTransaction.DisposeAsync();
+                _currentTransaction = null;
+            }
+        }
+
+        public async Task RollbackTransactionAsync()
+        {
+            if (_currentTransaction != null)
+            {
+                await _currentTransaction.RollbackAsync();
+                await _currentTransaction.DisposeAsync();
+                _currentTransaction = null;
+            }
         }
 
         public async Task<int> SaveAsync() => await _context.SaveChangesAsync();
 
-        public void Dispose() => _context.Dispose();
+        public void Dispose()
+        {
+            _currentTransaction?.Dispose();
+            _context.Dispose();
+        }
     }
 }

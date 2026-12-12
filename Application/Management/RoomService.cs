@@ -5,22 +5,24 @@ namespace Services.Management
         private readonly IUnitOfWork _uow;
         private readonly IRoomRepository _roomRepository;
         private readonly IMemberRepository _memberRepository;
+        private readonly IRoomInvitationRepository _invitationRepository;
+        private readonly IExpenseRepository _expenseRepository;
         private readonly ICurrentUserService _currentUser;
         private readonly UserManager<ApplicationUser> _userManager;
 
         private readonly IRoomMapper _mapper;
         private readonly IRoomCacheService _cacheService;
         private readonly IExpenseCacheService _expenseCacheService;
-        private readonly AppDbContext _context;
         private readonly IEmailSender _emailSender;
         private readonly IConfiguration _configuration;
         private readonly IEmailTemplateService _emailTemplateService;
 
         public RoomService(
             IUnitOfWork uow,
-            AppDbContext context,
             IRoomRepository roomRepository,
             IMemberRepository memberRepository,
+            IRoomInvitationRepository invitationRepository,
+            IExpenseRepository expenseRepository,
             ICurrentUserService currentUser,
             UserManager<ApplicationUser> userManager,
             IRoomMapper mapper,
@@ -32,13 +34,14 @@ namespace Services.Management
         {
             _uow = uow;
             _roomRepository = roomRepository;
-            _memberRepository = memberRepository; 
+            _memberRepository = memberRepository;
+            _invitationRepository = invitationRepository;
+            _expenseRepository = expenseRepository;
             _currentUser = currentUser;
             _userManager = userManager;
             _mapper = mapper;
             _cacheService = cacheService;
             _expenseCacheService = expenseCacheService;
-            _context = context;
             _emailSender = emailSender;
             _configuration = configuration;
             _emailTemplateService = emailTemplateService;
@@ -47,18 +50,17 @@ namespace Services.Management
         public async Task<List<RoomResponse>> GetRoomsForCurrentUser()
         {
             string? userId = _currentUser.UserId;
+            if (string.IsNullOrEmpty(userId))
+                return new List<RoomResponse>();
 
-            if (_cacheService.TryGetRooms(userId!, out var cachedRooms))
+            if (_cacheService.TryGetRooms(userId, out var cachedRooms))
                 return cachedRooms!.ToList();
 
-            long epoch = _cacheService.GetRoomsEpoch(userId!);
+            long epoch = _cacheService.GetRoomsEpoch(userId);
+            var roomSummaries = await _roomRepository.GetRoomSummariesForUserAsync(userId);
+            var roomResponses = _mapper.MapToRoomResponses(roomSummaries).ToList();
 
-            var rooms = await _roomRepository.GetRoomsForCurrentUser(userId);
-
-            var roomResponses = _mapper.MapToRoomResponses(rooms).ToList();
-
-            _cacheService.SetRooms(userId!, roomResponses, epoch);
-
+            _cacheService.SetRooms(userId, roomResponses, epoch);
             return roomResponses;
         }
 
@@ -70,24 +72,19 @@ namespace Services.Management
         public async Task<RoomDetailsViewModel?> GetRoomDetails(int roomId, string? month, bool isFromSettled)
         {
             var room = await _roomRepository.GetRoomDetails(roomId, _currentUser.UserId);
-
             return _mapper.MapToRoomDetailsViewModel(room, month, isFromSettled);
         }
+
         public async Task<ApiResponse> CreateRoomAsync(RoomViewModel viewModel)
         {
             string currentUserId = _currentUser.UserId!;
 
-            var existingRoom = await _context.Rooms
-                .FirstOrDefaultAsync(r => r.Name!.ToLower() == viewModel.Name.ToLower()
-                                       && !r.IsDeleted
-                                       && r.Members.Any(m => m.ApplicationUserId == currentUserId));
-
-            if (existingRoom != null)
+            if (await _roomRepository.UserHasRoomWithNameAsync(viewModel.Name, currentUserId))
             {
                 return ApiResponse.Fail("You are already a member of a group with this name.");
             }
 
-            using var transaction = await _context.Database.BeginTransactionAsync();
+            await _uow.BeginTransactionAsync();
 
             try
             {
@@ -99,8 +96,8 @@ namespace Services.Management
                     IsDeleted = false
                 };
 
-                _context.Rooms.Add(room);
-                await _context.SaveChangesAsync();
+                await _roomRepository.AddAsync(room);
+                await _uow.SaveAsync();
 
                 var creatorUser = await _userManager.FindByIdAsync(currentUserId);
 
@@ -116,7 +113,7 @@ namespace Services.Management
                     CreatedByUserId = currentUserId
                 };
 
-                _context.Members.Add(creatorMember);
+                await _memberRepository.AddAsync(creatorMember);
 
                 var invitationsToSend = new List<(string Email, string Name, string Token)>();
                 var affectedUserIds = new List<string?> { currentUserId };
@@ -135,7 +132,7 @@ namespace Services.Management
                             affectedUserIds.Add(existingUser.Id);
                         }
 
-                        var pendingMember = new Member
+                        await _memberRepository.AddAsync(new Member
                         {
                             RoomId = room.RoomId,
                             ApplicationUserId = existingUser?.Id,
@@ -145,11 +142,10 @@ namespace Services.Management
                             JoinedDate = DateTimeProvider.NowIST,
                             CreatedDate = DateTimeProvider.NowIST,
                             CreatedByUserId = currentUserId
-                        };
-                        _context.Members.Add(pendingMember);
+                        });
 
                         var token = Guid.NewGuid().ToString("N");
-                        var invitation = new RoomInvitation
+                        await _invitationRepository.AddAsync(new RoomInvitation
                         {
                             RoomId = room.RoomId,
                             InvitedEmail = normalizedEmail,
@@ -159,41 +155,28 @@ namespace Services.Management
                             ExpiresAt = DateTimeProvider.NowIST.AddDays(7),
                             CreatedDate = DateTimeProvider.NowIST,
                             CreatedByUserId = currentUserId
-                        };
-                        _context.RoomInvitations.Add(invitation);
+                        });
 
                         invitationsToSend.Add((normalizedEmail, inviteeName, token));
                     }
                 }
 
-                await _context.SaveChangesAsync();
-                await transaction.CommitAsync();
+                await _uow.SaveAsync();
+                await _uow.CommitTransactionAsync();
 
                 _cacheService.ClearRoomsCache(affectedUserIds);
 
-                // Dispatch invitation emails asynchronously
-                var baseUrl = _configuration["FrontendSettings:BaseUrl"] ?? "https://splitx-exp.netlify.app";
                 var inviterName = creatorUser?.UserName ?? "A friend";
-
                 foreach (var item in invitationsToSend)
                 {
-                    try
-                    {
-                        var joinUrl = $"{baseUrl}/join-room?token={item.Token}";
-                        var (subject, body) = await _emailTemplateService.GetRoomInvitationEmailAsync(inviterName, room.Name, joinUrl, item.Name);
-                        await _emailSender.SendEmailAsync(item.Email, subject, body);
-                    }
-                    catch (Exception ex)
-                    {
-                        Serilog.Log.Error(ex, "Failed to send invitation email to {Email}", item.Email);
-                    }
+                    await TrySendInvitationEmailAsync(inviterName, room.Name ?? "Room", item.Token, item.Email, item.Name);
                 }
 
                 return ApiResponse<int>.SuccessRes(room.RoomId, "Room created and invitations sent successfully.");
             }
             catch (Exception ex)
             {
-                await transaction.RollbackAsync();
+                await _uow.RollbackTransactionAsync();
                 Serilog.Log.Error(ex, "An error occurred while creating the room and processing invitations.");
                 return ApiResponse<int>.Fail(0, "An error occurred while creating the room and processing invitations.");
             }
@@ -204,42 +187,29 @@ namespace Services.Management
             string currentUserId = _currentUser.UserId!;
 
             if (string.IsNullOrWhiteSpace(viewModel.Email))
-            {
                 return ApiResponse.Fail("Email is required.");
-            }
 
-            var room = await _context.Rooms
-                .Include(r => r.Members)
-                .FirstOrDefaultAsync(r => r.RoomId == viewModel.RoomId && !r.IsDeleted);
-
+            var room = await _roomRepository.GetTrackedRoomWithMembersAsync(viewModel.RoomId);
             if (room == null)
-            {
                 return ApiResponse.Fail("Room not found.");
-            }
 
             if (!room.Members.Any(m => m.ApplicationUserId == currentUserId && !m.IsDeleted))
-            {
                 return ApiResponse.Fail("You are not authorized to add members to this room.");
-            }
 
             var inviterUser = await _userManager.FindByIdAsync(currentUserId);
             var inviterName = inviterUser?.UserName ?? "A friend";
 
             var normalizedEmail = viewModel.Email.Trim().ToLowerInvariant();
-
             var existingMember = room.Members.FirstOrDefault(m =>
                 !m.IsDeleted && m.Email != null && m.Email.Equals(normalizedEmail, StringComparison.OrdinalIgnoreCase));
 
             if (existingMember != null && !existingMember.IsPending)
-            {
                 return ApiResponse.Fail("This user is already an active member of the room.");
-            }
 
-            using var transaction = await _context.Database.BeginTransactionAsync();
+            await _uow.BeginTransactionAsync();
 
             string token = Guid.NewGuid().ToString("N");
             string inviteeName = string.IsNullOrWhiteSpace(viewModel.Name) ? (existingMember?.Name ?? "Friend") : viewModel.Name.Trim();
-
             string? addedExistingUserId = null;
 
             try
@@ -260,7 +230,7 @@ namespace Services.Management
                         CreatedDate = DateTimeProvider.NowIST,
                         CreatedByUserId = currentUserId
                     };
-                    _context.Members.Add(existingMember);
+                    await _memberRepository.AddAsync(existingMember);
                 }
                 else
                 {
@@ -273,11 +243,7 @@ namespace Services.Management
                     existingMember.UpdatedByUserId = currentUserId;
                 }
 
-                // Expire any previous pending invitations for this room and email
-                var existingInvitations = await _context.RoomInvitations
-                    .Where(i => i.RoomId == room.RoomId && i.InvitedEmail == normalizedEmail && i.Status == InvitationStatus.Pending)
-                    .ToListAsync();
-
+                var existingInvitations = await _invitationRepository.GetTrackedPendingInvitationsAsync(room.RoomId, normalizedEmail);
                 foreach (var oldInvite in existingInvitations)
                 {
                     oldInvite.Status = InvitationStatus.Revoked;
@@ -285,7 +251,7 @@ namespace Services.Management
                     oldInvite.UpdatedByUserId = currentUserId;
                 }
 
-                var invitation = new RoomInvitation
+                await _invitationRepository.AddAsync(new RoomInvitation
                 {
                     RoomId = room.RoomId,
                     InvitedEmail = normalizedEmail,
@@ -295,11 +261,10 @@ namespace Services.Management
                     ExpiresAt = DateTimeProvider.NowIST.AddDays(7),
                     CreatedDate = DateTimeProvider.NowIST,
                     CreatedByUserId = currentUserId
-                };
-                _context.RoomInvitations.Add(invitation);
+                });
 
-                await _context.SaveChangesAsync();
-                await transaction.CommitAsync();
+                await _uow.SaveAsync();
+                await _uow.CommitTransactionAsync();
 
                 _cacheService.ClearRoomsCache(
                     room.Members
@@ -309,68 +274,56 @@ namespace Services.Management
             }
             catch (Exception ex)
             {
-                await transaction.RollbackAsync();
+                await _uow.RollbackTransactionAsync();
                 Serilog.Log.Error(ex, "Error while adding member / creating invitation for {Email}", viewModel.Email);
                 return ApiResponse.Fail("An error occurred while adding the member.");
             }
 
-            // Send invitation email
-            var baseUrl = _configuration["FrontendSettings:BaseUrl"] ?? "https://splitx-exp.netlify.app";
-            var joinUrl = $"{baseUrl}/join-room?token={token}";
-
-            try
-            {
-                var (subject, body) = await _emailTemplateService.GetRoomInvitationEmailAsync(inviterName, room.Name ?? "Room", joinUrl, inviteeName);
-                await _emailSender.SendEmailAsync(normalizedEmail, subject, body);
-            }
-            catch (Exception ex)
-            {
-                Serilog.Log.Error(ex, "Failed to send invitation email to {Email}", normalizedEmail);
+            bool emailSent = await TrySendInvitationEmailAsync(inviterName, room.Name ?? "Room", token, normalizedEmail, inviteeName);
+            if (!emailSent)
                 return ApiResponse.SuccessRes("Member added, but could not send email notification. Please check email settings.");
-            }
 
             return ApiResponse.SuccessRes("Invitation sent successfully! An email has been dispatched with a link to join the room.");
         }
 
         public async Task<ApiResponse> RemoveMemberAsync(int roomId, int memberId)
         {
-            using var transaction = await _context.Database.BeginTransactionAsync();
+            string? currentUserId = _currentUser.UserId;
+            if (string.IsNullOrEmpty(currentUserId) || !await _memberRepository.IsActiveMemberAsync(roomId, currentUserId))
+                return ApiResponse.Fail("You are not authorized to remove members from this room.");
+
+            var membership = await _memberRepository.GetTrackedMembershipAsync(roomId, memberId);
+            if (membership == null)
+                return ApiResponse.Fail("Member not found in this room.");
+
+            var hasFinancialRecords = await _memberRepository.HasFinancialRecordsAsync(roomId, memberId);
+
+            await _uow.BeginTransactionAsync();
             try
             {
-                var membership = await _context.Members.FirstOrDefaultAsync(rm => rm.RoomId == roomId && rm.MemberId == memberId && !rm.IsDeleted);
-
-                if (membership == null)
-                    return ApiResponse.Fail("Member not found in this room.");
-
-                var hasFinancialRecords = await _context.Expenses.AnyAsync(e => (e.MemberId == memberId || e.ExpenseSplits.Any(s => s.MemberId == memberId)) && e.RoomId == roomId)
-                    || await _context.Settlements.AnyAsync(s => (s.MemberId == memberId || s.PaidToMemberId == memberId) && s.RoomId == roomId);
-
                 if (hasFinancialRecords)
                 {
-                    // Soft offboard: preserve full historical audit but mark as departed so they are excluded from future expenses
+                    // Soft offboard: preserve full historical audit while excluding from future expenses
                     membership.LeftDate = DateTimeProvider.NowIST;
                 }
                 else
                 {
-                    // Member was added accidentally and has zero financial transactions
                     membership.IsDeleted = true;
                     membership.LeftDate = DateTimeProvider.NowIST;
                 }
 
-                await _context.SaveChangesAsync();
-                await transaction.CommitAsync();
+                await _uow.SaveAsync();
+                await _uow.CommitTransactionAsync();
 
-                var affectedUserIds = await _context.Members
-                    .Where(m => m.RoomId == roomId && !string.IsNullOrEmpty(m.ApplicationUserId))
-                    .Select(m => m.ApplicationUserId)
-                    .ToListAsync();
-
+                var affectedUserIds = await _memberRepository.GetActiveMemberApplicationUserIdsAsync(roomId);
                 _cacheService.ClearRoomsCache(affectedUserIds.Append(membership.ApplicationUserId));
+
                 return ApiResponse.SuccessRes("Member removed successfully.");
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                await transaction.RollbackAsync();
+                await _uow.RollbackTransactionAsync();
+                Serilog.Log.Error(ex, "An error occurred while removing member {MemberId} from room {RoomId}", memberId, roomId);
                 return ApiResponse.Fail("An error occurred while removing the member.");
             }
         }
@@ -380,11 +333,7 @@ namespace Services.Management
             if (string.IsNullOrWhiteSpace(token))
                 return ApiResponse<InvitationDetailsResponse>.Fail(null!, "Invalid invitation token.");
 
-            var invitation = await _context.RoomInvitations
-                .Include(i => i.Room)
-                    .ThenInclude(r => r.CreatedByUser)
-                .FirstOrDefaultAsync(i => i.Token == token);
-
+            var invitation = await _invitationRepository.GetByTokenWithRoomAndCreatorAsync(token);
             if (invitation == null)
                 return ApiResponse<InvitationDetailsResponse>.Fail(null!, "Invitation not found or invalid link.");
 
@@ -419,30 +368,22 @@ namespace Services.Management
             if (string.IsNullOrWhiteSpace(token))
                 return ApiResponse.Fail("Invalid invitation token.");
 
-            var invitation = await _context.RoomInvitations
-                .Include(i => i.Room)
-                    .ThenInclude(r => r.Members)
-                .FirstOrDefaultAsync(i => i.Token == token);
-
+            var invitation = await _invitationRepository.GetTrackedByTokenWithRoomAndMembersAsync(token);
             if (invitation == null)
                 return ApiResponse.Fail("Invitation not found or invalid link.");
 
             if (invitation.Status == InvitationStatus.Accepted)
-            {
                 return ApiResponse<int>.SuccessRes(invitation.RoomId, "You have already accepted this invitation.");
-            }
 
             if (invitation.Status == InvitationStatus.Revoked)
-            {
                 return ApiResponse.Fail("This invitation has been revoked.");
-            }
 
             if (invitation.ExpiresAt < DateTimeProvider.NowIST)
             {
                 invitation.Status = InvitationStatus.Expired;
                 invitation.UpdatedDate = DateTimeProvider.NowIST;
                 invitation.UpdatedByUserId = currentUserId;
-                await _context.SaveChangesAsync();
+                await _uow.SaveAsync();
                 return ApiResponse.Fail("This invitation link has expired. Please ask for a new invite.");
             }
 
@@ -450,17 +391,12 @@ namespace Services.Management
             if (currentUser == null)
                 return ApiResponse.Fail("User not found.");
 
-            using var transaction = await _context.Database.BeginTransactionAsync();
+            await _uow.BeginTransactionAsync();
 
             try
             {
                 var normalizedEmail = invitation.InvitedEmail.Trim().ToLowerInvariant();
-
-                // Find or create member in this room
-                var member = await _context.Members
-                    .FirstOrDefaultAsync(m => m.RoomId == invitation.RoomId && !m.IsDeleted &&
-                        (m.ApplicationUserId == currentUserId ||
-                         (m.Email != null && m.Email.ToLower() == normalizedEmail)));
+                var member = await _memberRepository.GetTrackedInvitationMemberAsync(invitation.RoomId, currentUserId, normalizedEmail);
 
                 if (member != null)
                 {
@@ -477,7 +413,7 @@ namespace Services.Management
                 }
                 else
                 {
-                    member = new Member
+                    await _memberRepository.AddAsync(new Member
                     {
                         RoomId = invitation.RoomId,
                         ApplicationUserId = currentUserId,
@@ -487,8 +423,7 @@ namespace Services.Management
                         JoinedDate = DateTimeProvider.NowIST,
                         CreatedDate = DateTimeProvider.NowIST,
                         CreatedByUserId = currentUserId
-                    };
-                    _context.Members.Add(member);
+                    });
                 }
 
                 invitation.Status = InvitationStatus.Accepted;
@@ -496,8 +431,8 @@ namespace Services.Management
                 invitation.UpdatedDate = DateTimeProvider.NowIST;
                 invitation.UpdatedByUserId = currentUserId;
 
-                await _context.SaveChangesAsync();
-                await transaction.CommitAsync();
+                await _uow.SaveAsync();
+                await _uow.CommitTransactionAsync();
 
                 _cacheService.ClearRoomsCache(
                     invitation.Room.Members
@@ -508,7 +443,7 @@ namespace Services.Management
             }
             catch (Exception ex)
             {
-                await transaction.RollbackAsync();
+                await _uow.RollbackTransactionAsync();
                 Serilog.Log.Error(ex, "Failed to accept invitation for token {Token} by user {UserId}", token, currentUserId);
                 return ApiResponse.Fail("An error occurred while accepting the invitation.");
             }
@@ -519,10 +454,7 @@ namespace Services.Management
             if (string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(userId)) return;
 
             var normalizedEmail = email.Trim().ToLowerInvariant();
-
-            var pendingMembers = await _context.Members
-                .Where(m => m.Email != null && m.Email.ToLower() == normalizedEmail && string.IsNullOrEmpty(m.ApplicationUserId))
-                .ToListAsync();
+            var pendingMembers = await _memberRepository.GetTrackedPendingMembersByEmailAsync(normalizedEmail);
 
             foreach (var member in pendingMembers)
             {
@@ -533,34 +465,29 @@ namespace Services.Management
 
             if (pendingMembers.Any())
             {
-                await _context.SaveChangesAsync();
+                await _uow.SaveAsync();
                 _cacheService.ClearRoomsCache(userId);
             }
         }
 
         public async Task<ApiResponse> DeleteRoomAsync(int roomId)
         {
-            using var transaction = await _context.Database.BeginTransactionAsync();
+            string? currentUserId = _currentUser.UserId;
+            if (string.IsNullOrEmpty(currentUserId))
+                return ApiResponse.Fail("You are not authorized to delete this room.");
+
+            var room = await _roomRepository.GetTrackedRoomWithMembersAsync(roomId);
+            if (room == null)
+                return ApiResponse.Fail("Room not found.");
+
+            if (!room.Members.Any(m => m.ApplicationUserId == currentUserId && !m.IsDeleted))
+                return ApiResponse.Fail("You are not authorized to delete this room.");
+
+            await _uow.BeginTransactionAsync();
             try
             {
-                var room = await _context.Rooms
-                    .Include(r => r.Members)
-                    .FirstOrDefaultAsync(r => r.RoomId == roomId);
-
-                if (room == null)
-                    return ApiResponse.Fail("Room not found.");
-
-                var memberIds = room.Members.Select(m => m.MemberId).ToList();
-                var applicationUserIds = await _context.Members
-                    .Where(m => memberIds.Contains(m.MemberId) && !string.IsNullOrEmpty(m.ApplicationUserId))
-                    .Select(m => m.ApplicationUserId)
-                    .ToListAsync();
-
-                var affectedMonths = await _context.Expenses
-                    .Where(e => e.RoomId == roomId)
-                    .Select(e => new { e.Date.Year, e.Date.Month })
-                    .Distinct()
-                    .ToListAsync();
+                var applicationUserIds = await _memberRepository.GetActiveMemberApplicationUserIdsAsync(roomId);
+                var affectedMonths = await _expenseRepository.GetDistinctExpenseMonthsAsync(roomId);
 
                 foreach (var member in room.Members)
                 {
@@ -568,20 +495,41 @@ namespace Services.Management
                 }
                 room.IsDeleted = true;
 
-                await _context.SaveChangesAsync();
-                await transaction.CommitAsync();
+                await _uow.SaveAsync();
+                await _uow.CommitTransactionAsync();
 
-                _expenseCacheService.ClearCachesOnRoomDeleted(
-                    roomId,
-                    applicationUserIds,
-                    affectedMonths.Select(m => new DateTime(m.Year, m.Month, 1)));
+                _expenseCacheService.ClearCachesOnRoomDeleted(roomId, applicationUserIds, affectedMonths);
 
                 return ApiResponse.SuccessRes("Room deleted successfully.");
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                await transaction.RollbackAsync();
+                await _uow.RollbackTransactionAsync();
+                Serilog.Log.Error(ex, "An error occurred while deleting room {RoomId}", roomId);
                 return ApiResponse.Fail("An error occurred while deleting the room.");
+            }
+        }
+
+        private async Task<bool> TrySendInvitationEmailAsync(
+            string inviterName,
+            string roomName,
+            string token,
+            string recipientEmail,
+            string recipientName)
+        {
+            var baseUrl = _configuration["FrontendSettings:BaseUrl"] ?? "https://splitx-exp.netlify.app";
+            var joinUrl = $"{baseUrl}/join-room?token={token}";
+
+            try
+            {
+                var (subject, body) = await _emailTemplateService.GetRoomInvitationEmailAsync(inviterName, roomName, joinUrl, recipientName);
+                await _emailSender.SendEmailAsync(recipientEmail, subject, body);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Serilog.Log.Error(ex, "Failed to send invitation email to {Email}", recipientEmail);
+                return false;
             }
         }
     }

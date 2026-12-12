@@ -12,7 +12,7 @@
         /// </summary>
         public async Task<int> GetMemberCountAsync(int roomId)
         {
-            return await _context.Members.CountAsync(m => m.RoomId == roomId && !m.IsDeleted);
+            return await _context.Members.CountAsync(m => m.RoomId == roomId);
         }
 
         /// <summary>
@@ -25,7 +25,7 @@
 
             return await _context.Members
                 .AsNoTracking()
-                .Where(m => m.ApplicationUserId == userId && m.RoomId == roomId && !m.IsDeleted)
+                .Where(m => m.ApplicationUserId == userId && m.RoomId == roomId)
                 .Select(m => m.MemberId)
                 .FirstOrDefaultAsync();
         }
@@ -37,7 +37,7 @@
         {
             return await _context.Members
                 .AsNoTracking()
-                .Where(m => m.RoomId == roomId && !m.IsDeleted)
+                .Where(m => m.RoomId == roomId)
                 .OrderByDescending(m => m.ApplicationUserId == userId)
                 .ThenBy(m => m.Name)
                 .ToListAsync();
@@ -45,14 +45,14 @@
 
         public async Task<Member?> GetRecipientMemberDetails(int roomId, string paidToMemberName)
         {
-            return await FirstOrDefaultAsync(m => m.Name == paidToMemberName && m.RoomId == roomId && !m.IsDeleted);
+            return await FirstOrDefaultAsync(m => m.Name == paidToMemberName && m.RoomId == roomId);
         }
 
         public async Task<Member?> GetLoggedInMemberDetails(int roomId, string memberName, string? userId)
         {
             if (string.IsNullOrEmpty(userId)) return null;
 
-            return await FirstOrDefaultAsync(m => m.Name == memberName && m.RoomId == roomId && m.ApplicationUserId == userId && !m.IsDeleted);
+            return await FirstOrDefaultAsync(m => m.Name == memberName && m.RoomId == roomId && m.ApplicationUserId == userId);
         }
 
         /// <summary>
@@ -69,16 +69,67 @@
         public async Task<bool> MemberExistsAsync(int roomId, string username)
         {
             return await _context.Members
-                .AnyAsync(m => m.RoomId == roomId && m.Name == username && !m.IsDeleted);
+                .AnyAsync(m => m.RoomId == roomId && m.Name == username);
         }
 
         public async Task<IReadOnlyList<string?>> GetDeviceTokensAsync(int roomId, string? userId)
         {
             return await _context.Members
                    .AsNoTracking()
-                   .Where(m => m.RoomId == roomId && m.ApplicationUserId != userId && m.ApplicationUser!.DeviceToken != null && !m.IsDeleted)
+                   .Where(m => m.RoomId == roomId && m.ApplicationUserId != userId && m.ApplicationUser!.DeviceToken != null)
                    .Select(m => m.ApplicationUser!.DeviceToken)
                    .ToListAsync();
+        }
+
+        public Task<bool> IsActiveMemberAsync(int roomId, string? userId)
+        {
+            if (string.IsNullOrEmpty(userId))
+                return Task.FromResult(false);
+
+            return _context.Members
+                .AsNoTracking()
+                .AnyAsync(m => m.RoomId == roomId && m.ApplicationUserId == userId);
+        }
+
+        public async Task<IReadOnlyList<string>> GetActiveMemberApplicationUserIdsAsync(int roomId)
+        {
+            return await _context.Members
+                .AsNoTracking()
+                .Where(m => m.RoomId == roomId && !string.IsNullOrEmpty(m.ApplicationUserId))
+                .Select(m => m.ApplicationUserId!)
+                .ToListAsync();
+        }
+
+        public Task<Member?> GetTrackedMembershipAsync(int roomId, int memberId)
+        {
+            return _context.Members
+                .FirstOrDefaultAsync(rm => rm.RoomId == roomId && rm.MemberId == memberId);
+        }
+
+        public Task<Member?> GetTrackedInvitationMemberAsync(int roomId, string currentUserId, string normalizedEmail)
+        {
+            return _context.Members
+                .FirstOrDefaultAsync(m => m.RoomId == roomId &&
+                    (m.ApplicationUserId == currentUserId ||
+                     (m.Email != null && m.Email.ToLower() == normalizedEmail)));
+        }
+
+        public async Task<IReadOnlyList<Member>> GetTrackedPendingMembersByEmailAsync(string normalizedEmail)
+        {
+            return await _context.Members
+                .Where(m => m.Email != null && m.Email.ToLower() == normalizedEmail && string.IsNullOrEmpty(m.ApplicationUserId))
+                .ToListAsync();
+        }
+
+        public async Task<bool> HasFinancialRecordsAsync(int roomId, int memberId)
+        {
+            return await _context.Expenses
+                       .IgnoreQueryFilters()
+                       .AsNoTracking()
+                       .AnyAsync(e => (e.MemberId == memberId || e.ExpenseSplits.Any(s => s.MemberId == memberId)) && e.RoomId == roomId)
+                || await _context.Settlements
+                       .AsNoTracking()
+                       .AnyAsync(s => (s.MemberId == memberId || s.PaidToMemberId == memberId) && s.RoomId == roomId);
         }
     }
 }

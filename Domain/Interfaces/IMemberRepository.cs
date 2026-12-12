@@ -17,5 +17,17 @@
         Task<bool> MemberExistsAsync(int roomId, string username);
 
         Task<IReadOnlyList<string?>> GetDeviceTokensAsync(int roomId, string? userId);
+
+        Task<bool> IsActiveMemberAsync(int roomId, string? userId);
+
+        Task<IReadOnlyList<string>> GetActiveMemberApplicationUserIdsAsync(int roomId);
+
+        Task<Member?> GetTrackedMembershipAsync(int roomId, int memberId);
+
+        Task<Member?> GetTrackedInvitationMemberAsync(int roomId, string currentUserId, string normalizedEmail);
+
+        Task<IReadOnlyList<Member>> GetTrackedPendingMembersByEmailAsync(string normalizedEmail);
+
+        Task<bool> HasFinancialRecordsAsync(int roomId, int memberId);
     }
 }

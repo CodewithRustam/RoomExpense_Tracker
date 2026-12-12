@@ -94,6 +94,8 @@ namespace Infrastructure.Data
 
                 entity.HasIndex(e => e.RoomId);
                 entity.HasIndex(e => new { e.RoomId, e.Date });
+
+                entity.HasQueryFilter(e => (e.IsDeleted == false || e.IsDeleted == null) && !e.Room.IsDeleted && !e.Member.IsDeleted);
             });
 
             modelBuilder.Entity<Member>(entity =>
@@ -105,6 +107,8 @@ namespace Infrastructure.Data
 
                 entity.Property(m => m.JoinedDate)
                     .HasDefaultValueSql("DATEADD(MINUTE, 330, GETUTCDATE())");
+
+                entity.HasQueryFilter(m => !m.IsDeleted && !m.Room.IsDeleted);
             });
 
             modelBuilder.Entity<Room>(entity =>
@@ -118,6 +122,8 @@ namespace Infrastructure.Data
                     .WithMany()
                     .HasForeignKey(r => r.UpdatedByUserId)
                     .OnDelete(DeleteBehavior.Restrict);
+
+                entity.HasQueryFilter(r => !r.IsDeleted);
             });
 
             modelBuilder.Entity<RoomInvitation>(entity =>
@@ -145,6 +151,8 @@ namespace Infrastructure.Data
                       .IsUnique();
 
                 entity.HasIndex(i => new { i.RoomId, i.InvitedEmail, i.Status });
+
+                entity.HasQueryFilter(i => !i.Room.IsDeleted);
             });
 
             modelBuilder.Entity<ExpenseSplit>(entity =>
@@ -170,6 +178,11 @@ namespace Infrastructure.Data
                 entity.HasIndex(es => es.ExpenseId);
                 entity.HasIndex(es => new { es.ExpenseId, es.MemberId })
                       .IsUnique();
+
+                entity.HasQueryFilter(es => (es.Expense.IsDeleted == false || es.Expense.IsDeleted == null)
+                                            && !es.Expense.Room.IsDeleted
+                                            && !es.Expense.Member.IsDeleted
+                                            && !es.Member.IsDeleted);
             });
 
             modelBuilder.Entity<Settlement>()

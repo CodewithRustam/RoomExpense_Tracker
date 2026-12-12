@@ -123,9 +123,9 @@ namespace Services.Management
                     _notificationService.FireAndForgetSettlementEmail(
                         roomId,
                         payer.ApplicationUserId!,
-                        payer.Name,
+                        payer.Name ?? request.PayerName,
                         receiver.ApplicationUserId!,
-                        receiver.Name,
+                        receiver.Name ?? request.ReceiverName,
                         request.SettlementAmount,
                         settlementMonth);
 

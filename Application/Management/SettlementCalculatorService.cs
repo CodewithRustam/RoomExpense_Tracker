@@ -16,9 +16,10 @@ namespace Services.Management
             {
                 if (member.MemberId == targetMemberId) continue;
 
+                var memberName = member.Name ?? "Member";
                 var balance = balancesDict.GetValueOrDefault(member.MemberId, 0m);
-                if (balance > 0) creditors.Add((member.MemberId, balance, member.Name));
-                else if (balance < 0) debtors.Add((member.MemberId, Math.Abs(balance), member.Name));
+                if (balance > 0) creditors.Add((member.MemberId, balance, memberName));
+                else if (balance < 0) debtors.Add((member.MemberId, Math.Abs(balance), memberName));
             }
 
             if (creditors.Count > 0) creditors.Sort((a, b) => b.Balance.CompareTo(a.Balance));
@@ -132,7 +133,7 @@ namespace Services.Management
                 summaries.Add(new MemberExpenseSummary
                 {
                     MemberId = member.MemberId,
-                    MemberName = member.Name,
+                    MemberName = member.Name ?? "Member",
                     JoinedDate = member.JoinedDate,
                     LeftDate = member.LeftDate,
                     IsPending = member.IsPending,

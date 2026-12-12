@@ -14,7 +14,7 @@ namespace AppExpenseTrackerApi.Middlewares
             _logger = logger;
         }
 
-        public async Task InvokeAsync(HttpContext context)
+        public async Task InvokeAsync(HttpContext context, IHostEnvironment env)
         {
             try
             {
@@ -22,11 +22,11 @@ namespace AppExpenseTrackerApi.Middlewares
             }
             catch (Exception ex)
             {
-                await HandleExceptionAsync(context, ex, _logger);
+                await HandleExceptionAsync(context, ex, _logger, env.IsDevelopment());
             }
         }
 
-        private static async Task HandleExceptionAsync(HttpContext context, Exception ex, ILogger logger)
+        private static async Task HandleExceptionAsync(HttpContext context, Exception ex, ILogger logger, bool isDevelopment)
         {
             ApiResponse response;
             int statusCode;
@@ -83,7 +83,9 @@ namespace AppExpenseTrackerApi.Middlewares
 
                 default:
                     statusCode = StatusCodes.Status500InternalServerError;
-                    response = ApiResponse.Fail($"An unexpected error occurred: {ex.Message}");
+                    response = ApiResponse.Fail(isDevelopment
+                        ? $"An unexpected error occurred: {ex.Message}"
+                        : "An unexpected error occurred. Please try again later.");
                     logger.LogError(ex, "Unhandled exception");
                     break;
             }

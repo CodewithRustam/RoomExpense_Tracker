@@ -18,7 +18,7 @@ namespace Services.Management
 
         public string GenerateJwtToken(ApplicationUser user, string? deviceFingerprint = null)
         {
-            var key = Encoding.UTF8.GetBytes(_configuration["Jwt:Key"] ?? string.Empty);
+            var key = GetJwtKeyBytes();
 
             var claims = new List<Claim>
             {
@@ -96,10 +96,21 @@ namespace Services.Management
 
         private string ComputeFingerprintHash(string deviceFingerprint)
         {
-            var hmacKey = Encoding.UTF8.GetBytes(_configuration["Jwt:Key"] ?? "841720121eb4d009fd55e9bde86c27b3");
+            var hmacKey = GetJwtKeyBytes();
             using var hmac = new HMACSHA256(hmacKey);
             byte[] hash = hmac.ComputeHash(Encoding.UTF8.GetBytes(deviceFingerprint.Trim()));
             return Convert.ToHexString(hash).ToLowerInvariant();
+        }
+
+        private byte[] GetJwtKeyBytes()
+        {
+            var jwtKey = _configuration["Jwt:Key"];
+            if (string.IsNullOrWhiteSpace(jwtKey))
+            {
+                throw new InvalidOperationException("Jwt:Key configuration is missing.");
+            }
+
+            return Encoding.UTF8.GetBytes(jwtKey);
         }
     }
 }

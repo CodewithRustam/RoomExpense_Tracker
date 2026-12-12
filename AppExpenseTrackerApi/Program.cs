@@ -105,6 +105,7 @@ namespace AppExpenseTrackerApi
                 // 1. Repositories (Scoped)
                 builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
                 builder.Services.AddScoped<IRoomRepository, RoomRepository>();
+                builder.Services.AddScoped<IRoomInvitationRepository, RoomInvitationRepository>();
                 builder.Services.AddScoped<IExpenseRepository, ExpensesRepository>();
                 builder.Services.AddScoped<IMemberRepository, MemberRepository>();
                 builder.Services.AddScoped<ISettlementRepository, SettlementRepository>();
@@ -172,14 +173,19 @@ namespace AppExpenseTrackerApi
                 })
                 .AddJwtBearer(options =>
                 {
-                    var jwtKey = builder.Configuration["Jwt:Key"] 
-                        ?? Environment.GetEnvironmentVariable("Jwt__Key") 
-                        ?? "841720121eb4d009fd55e9bde86c27b3";
-                    var jwtIssuer = builder.Configuration["Jwt:Issuer"] 
-                        ?? Environment.GetEnvironmentVariable("Jwt__Issuer") 
+                    var jwtKey = builder.Configuration["Jwt:Key"]
+                        ?? Environment.GetEnvironmentVariable("Jwt__Key");
+
+                    if (string.IsNullOrWhiteSpace(jwtKey))
+                    {
+                        throw new InvalidOperationException("Jwt:Key configuration is missing. Set Jwt:Key or Jwt__Key.");
+                    }
+
+                    var jwtIssuer = builder.Configuration["Jwt:Issuer"]
+                        ?? Environment.GetEnvironmentVariable("Jwt__Issuer")
                         ?? "AppExpenseTrackerApi";
-                    var jwtAudience = builder.Configuration["Jwt:Audience"] 
-                        ?? Environment.GetEnvironmentVariable("Jwt__Audience") 
+                    var jwtAudience = builder.Configuration["Jwt:Audience"]
+                        ?? Environment.GetEnvironmentVariable("Jwt__Audience")
                         ?? "AppExpenseTrackerUsers";
 
                     options.TokenValidationParameters = new TokenValidationParameters
@@ -316,20 +322,29 @@ namespace AppExpenseTrackerApi
                     c.RoutePrefix = "swagger";
                 });
 
-                var hangfireUser = Environment.GetEnvironmentVariable("HangfireSettings__User") ?? "admin";
-                var hangfirePass = Environment.GetEnvironmentVariable("HangfireSettings__Password")   ?? "admin";
+                var hangfireUser = builder.Configuration["HangfireSettings:User"]
+                    ?? Environment.GetEnvironmentVariable("HangfireSettings__User");
+                var hangfirePass = builder.Configuration["HangfireSettings:Password"]
+                    ?? Environment.GetEnvironmentVariable("HangfireSettings__Password");
 
-                app.UseHangfireDashboard("/hangfire", new DashboardOptions
+                if (!string.IsNullOrWhiteSpace(hangfireUser) && !string.IsNullOrWhiteSpace(hangfirePass))
                 {
-                    Authorization = new[]
+                    app.UseHangfireDashboard("/hangfire", new DashboardOptions
                     {
-                        new BasicAuthAuthorizationFilter(new BasicAuthAuthorizationFilterOptions
+                        Authorization = new[]
                         {
-                            SslRedirect = false, RequireSsl = false, LoginCaseSensitive = true,
-                            Users = new [] { new BasicAuthAuthorizationUser { Login = hangfireUser, PasswordClear = hangfirePass } }
-                        })
-                    }
-                });
+                            new BasicAuthAuthorizationFilter(new BasicAuthAuthorizationFilterOptions
+                            {
+                                SslRedirect = false, RequireSsl = false, LoginCaseSensitive = true,
+                                Users = new [] { new BasicAuthAuthorizationUser { Login = hangfireUser, PasswordClear = hangfirePass } }
+                            })
+                        }
+                    });
+                }
+                else
+                {
+                    Log.Warning("Hangfire dashboard disabled: HangfireSettings:User or HangfireSettings:Password is not configured.");
+                }
 
                 TimeZoneInfo indiaTimeZone = TimeZoneInfo.FindSystemTimeZoneById("India Standard Time");
                 string cronExpression = "30 21 */10 * *";

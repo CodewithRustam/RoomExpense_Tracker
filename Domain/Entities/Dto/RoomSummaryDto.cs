@@ -1,0 +1,14 @@
+namespace Domain.Entities.Dto
+{
+    public class RoomSummaryDto
+    {
+        public int RoomId { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public string? CreatedByUserId { get; set; }
+        public DateTime CreatedDate { get; set; }
+        public bool IsDeleted { get; set; }
+        public IReadOnlyList<string> MemberNames { get; set; } = Array.Empty<string>();
+        public decimal TotalAmount { get; set; }
+        public string? LatestMonthLabel { get; set; }
+    }
+}

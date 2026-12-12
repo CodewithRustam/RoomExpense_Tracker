@@ -64,38 +64,15 @@ namespace Services.Management
 
             // Fetch room members to ensure splits are only created for members who were in the room on this expense date
             var roomMembers = await _memberRepo.GetMembersByRoomId(model.RoomId, userId);
-            var eligibleMembers = roomMembers.Where(m =>
-                !m.IsPending &&
-                m.JoinedDate.Date <= model.Date.Date &&
-                (m.LeftDate == null || m.LeftDate.Value.Date >= model.Date.Date)
-            ).ToList();
-            if (eligibleMembers.Count == 0) eligibleMembers = roomMembers.Where(m => !m.IsPending).ToList();
-            if (eligibleMembers.Count == 0) eligibleMembers = roomMembers.ToList();
+            var eligibleMembers = ResolveEligibleMembers(roomMembers, model.Date);
 
             // If equal split, or if splits not provided: ensure write-time immutable splits are generated
             if (model.SplitType == (int)SplitType.Equal || expense.ExpenseSplits.Count == 0)
             {
                 expense.ExpenseSplits.Clear();
-
-                var selectedEligible = (model.Splits != null && model.Splits.Count > 0)
-                    ? eligibleMembers.Where(m => model.Splits.Any(s => s.MemberId == m.MemberId)).ToList()
-                    : eligibleMembers;
-
-                if (selectedEligible.Count == 0) selectedEligible = eligibleMembers;
-
-                decimal baseShare = Math.Round(model.Amount / selectedEligible.Count, 2);
-                decimal remainder = model.Amount - (baseShare * selectedEligible.Count);
-
-                for (int i = 0; i < selectedEligible.Count; i++)
+                foreach (var split in BuildEqualSplits(model.Amount, eligibleMembers, model.Splits))
                 {
-                    var m = selectedEligible[i];
-                    expense.ExpenseSplits.Add(new ExpenseSplit
-                    {
-                        MemberId = m.MemberId,
-                        OwedAmount = baseShare + (i == 0 ? remainder : 0m),
-                        Percentage = Math.Round(100m / selectedEligible.Count, 2),
-                        Shares = 1
-                    });
+                    expense.ExpenseSplits.Add(split);
                 }
             }
 
@@ -126,6 +103,9 @@ namespace Services.Management
                 return ApiResponse.Fail(ExpenseMessages.InvalidRoomId);
 
             int roomId = existingExpense.RoomId;
+            if (!await IsCurrentUserMemberOfRoomAsync(roomId))
+                return ApiResponse.Fail(ExpenseMessages.MemberNotFound);
+
             var previousDate = existingExpense.Date;
 
             if (await _settlementRepo.IsMonthSettledForRoomAsync(roomId, model.Date) ||
@@ -147,36 +127,13 @@ namespace Services.Management
             }
 
             var roomMembers = await _memberRepo.GetMembersByRoomId(roomId, _currentUser.UserId);
-            var eligibleMembers = roomMembers.Where(m =>
-                !m.IsPending &&
-                m.JoinedDate.Date <= model.Date.Date &&
-                (m.LeftDate == null || m.LeftDate.Value.Date >= model.Date.Date)
-            ).ToList();
-            if (eligibleMembers.Count == 0) eligibleMembers = roomMembers.Where(m => !m.IsPending).ToList();
-            if (eligibleMembers.Count == 0) eligibleMembers = roomMembers.ToList();
+            var eligibleMembers = ResolveEligibleMembers(roomMembers, model.Date);
 
             if (model.SplitType == (int)SplitType.Equal || model.Splits == null || model.Splits.Count == 0)
             {
-                var selectedEligible = (model.Splits != null && model.Splits.Count > 0)
-                    ? eligibleMembers.Where(m => model.Splits.Any(s => s.MemberId == m.MemberId)).ToList()
-                    : eligibleMembers;
-
-                if (selectedEligible.Count == 0) selectedEligible = eligibleMembers;
-
-                decimal baseShare = Math.Round(model.Amount / selectedEligible.Count, 2);
-                decimal remainder = model.Amount - (baseShare * selectedEligible.Count);
-
-                for (int i = 0; i < selectedEligible.Count; i++)
+                foreach (var split in BuildEqualSplits(model.Amount, eligibleMembers, model.Splits, existingExpense.ExpenseId))
                 {
-                    var m = selectedEligible[i];
-                    await splitRepo.AddAsync(new ExpenseSplit
-                    {
-                        ExpenseId = existingExpense.ExpenseId,
-                        MemberId = m.MemberId,
-                        OwedAmount = baseShare + (i == 0 ? remainder : 0m),
-                        Percentage = Math.Round(100m / selectedEligible.Count, 2),
-                        Shares = 1
-                    });
+                    await splitRepo.AddAsync(split);
                 }
             }
             else
@@ -248,11 +205,13 @@ namespace Services.Management
 
         public async Task<ApiResponse> GetRoomExpensesForApi(int roomId, string? monthReq, bool includeRoomInfo = true)
         {
+            if (!await IsCurrentUserMemberOfRoomAsync(roomId))
+                return ApiResponse.Fail(ExpenseMessages.MemberNotFound);
+
             DateTime currentExpenseMonth;
             if (string.IsNullOrEmpty(monthReq))
             {
-                var allExpenses = await _expenseRepo.GetAllAsync(x => x.RoomId == roomId);
-                currentExpenseMonth = allExpenses.Count > 0 ? allExpenses.Max(x => x.Date) : DateTimeProvider.NowIST;
+                currentExpenseMonth = await _expenseRepo.GetLatestExpenseDateAsync(roomId) ?? DateTimeProvider.NowIST;
             }
             else if (!DateTimeParser.ParseMonthYear(monthReq, out currentExpenseMonth))
             {
@@ -289,8 +248,9 @@ namespace Services.Management
 
             if (includeRoomInfo && allMembers.Count > 0)
             {
-                response.CreatedByUserId = _roomRepo.GetQueryable().Where(r => r.RoomId == roomId && !r.IsDeleted).Select(r => r.CreatedByUserId).FirstOrDefault();
-                response.RoomName = (await _roomRepo.GetRoomNameAsync(roomId)) ?? string.Empty;
+                var roomHeader = await _roomRepo.GetRoomHeaderInfoAsync(roomId);
+                response.CreatedByUserId = roomHeader?.CreatedByUserId;
+                response.RoomName = roomHeader?.Name ?? string.Empty;
                 response.AvailableMonths = (await _expenseRepo.GetExpenseMonths(roomId)).ToList();
             }
 
@@ -298,6 +258,9 @@ namespace Services.Management
         }
         public async Task<ApiResponse> GetMonthlyExpensesTrend(int roomId, string month)
         {
+            if (!await IsCurrentUserMemberOfRoomAsync(roomId))
+                return ApiResponse.Fail(ExpenseMessages.MemberNotFound);
+
             if (!DateTimeParser.ParseMonthYear(month, out var targetMonth))
                 return ApiResponse.Fail(ExpenseMessages.InvalidMonthFormat);
 
@@ -335,6 +298,9 @@ namespace Services.Management
             var allMembers = await _memberRepo.GetMembersByRoomId(roomId, _currentUser.UserId);
             if (allMembers.Count == 0)
                 return ApiResponse.Fail(ExpenseMessages.NoMembersFound);
+
+            if (string.IsNullOrEmpty(_currentUser.UserId) || !allMembers.Any(m => m.ApplicationUserId == _currentUser.UserId))
+                return ApiResponse.Fail(ExpenseMessages.MemberNotFound);
 
             var expenses = await _expenseRepo.GetMonthlyExpenses(roomId, targetMonth);
             var settlements = await _settlementRepo.GetMonthlySettlements(roomId, targetMonth);
@@ -393,6 +359,9 @@ namespace Services.Management
 
         public async Task<ApiResponse> GetHomeExpenseTrends(int roomId)
         {
+            if (!await IsCurrentUserMemberOfRoomAsync(roomId))
+                return ApiResponse.Fail(ExpenseMessages.MemberNotFound);
+
             var today = DateTimeProvider.NowIST;
             var startDate = new DateTime(today.AddMonths(-5).Year, today.AddMonths(-5).Month, 1);
 
@@ -587,13 +556,7 @@ namespace Services.Management
                 }
                 else
                 {
-                    var eligible = allMembers.Where(m =>
-                        !m.IsPending &&
-                        m.JoinedDate.Date <= exp.Date.Date &&
-                        (m.LeftDate == null || m.LeftDate.Value.Date >= exp.Date.Date)).ToList();
-
-                    if (eligible.Count == 0) eligible = allMembers.Where(m => !m.IsPending).ToList();
-                    if (eligible.Count == 0) eligible = allMembers.ToList();
+                    var eligible = ResolveEligibleMembers(allMembers, exp.Date);
 
                     int count = eligible.Count;
                     if (count > 0)
@@ -629,6 +592,66 @@ namespace Services.Management
                 .OrderByDescending(m => m.TotalPaid)
                 .ThenBy(m => m.MemberName)
                 .ToList();
+        }
+
+        private static List<Member> ResolveEligibleMembers(IReadOnlyList<Member> roomMembers, DateTime expenseDate)
+        {
+            var eligibleMembers = roomMembers.Where(m =>
+                !m.IsPending &&
+                m.JoinedDate.Date <= expenseDate.Date &&
+                (m.LeftDate == null || m.LeftDate.Value.Date >= expenseDate.Date)
+            ).ToList();
+
+            if (eligibleMembers.Count == 0)
+                eligibleMembers = roomMembers.Where(m => !m.IsPending).ToList();
+
+            if (eligibleMembers.Count == 0)
+                eligibleMembers = roomMembers.ToList();
+
+            return eligibleMembers;
+        }
+
+        private static List<ExpenseSplit> BuildEqualSplits(
+            decimal totalAmount,
+            IReadOnlyList<Member> eligibleMembers,
+            IReadOnlyCollection<ExpenseSplitDto>? requestedSplits,
+            int expenseId = 0)
+        {
+            var selectedEligible = (requestedSplits != null && requestedSplits.Count > 0)
+                ? eligibleMembers.Where(m => requestedSplits.Any(s => s.MemberId == m.MemberId)).ToList()
+                : eligibleMembers.ToList();
+
+            if (selectedEligible.Count == 0)
+                selectedEligible = eligibleMembers.ToList();
+
+            var splits = new List<ExpenseSplit>(selectedEligible.Count);
+            if (selectedEligible.Count == 0)
+                return splits;
+
+            decimal baseShare = Math.Round(totalAmount / selectedEligible.Count, 2);
+            decimal remainder = totalAmount - (baseShare * selectedEligible.Count);
+            decimal percentage = Math.Round(100m / selectedEligible.Count, 2);
+
+            for (int i = 0; i < selectedEligible.Count; i++)
+            {
+                splits.Add(new ExpenseSplit
+                {
+                    ExpenseId = expenseId,
+                    MemberId = selectedEligible[i].MemberId,
+                    OwedAmount = baseShare + (i == 0 ? remainder : 0m),
+                    Percentage = percentage,
+                    Shares = 1
+                });
+            }
+
+            return splits;
+        }
+
+        private async Task<bool> IsCurrentUserMemberOfRoomAsync(int roomId)
+        {
+            return roomId > 0
+                && !string.IsNullOrEmpty(_currentUser.UserId)
+                && await _memberRepo.GetMemberIdAsync(_currentUser.UserId, roomId) > 0;
         }
 
         private DateTime ParseTargetMonth(string? month)

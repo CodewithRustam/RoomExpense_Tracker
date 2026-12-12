@@ -19,9 +19,7 @@ namespace Infrastructure.Repositories
                 .Include(e => e.ExpenseSplits)
                 .ThenInclude(es => es.Member)
                 .Where(exp => exp.RoomId == roomId
-                              && (exp.IsDeleted == false || exp.IsDeleted == null)
-                              && exp.Date >= startOfMonth && exp.Date < endOfMonth
-                              && exp.Member != null && !exp.Member.IsDeleted)
+                              && exp.Date >= startOfMonth && exp.Date < endOfMonth)
                 .OrderByDescending(exp => exp.ExpenseId)
                 .ToListAsync();
 
@@ -58,9 +56,6 @@ namespace Infrastructure.Repositories
                           join r in _context.Rooms.AsNoTracking() on e.RoomId equals r.RoomId
                           where m.ApplicationUserId == userId
                                 && e.Date >= startOfMonth && e.Date < endOfMonth
-                                && (e.IsDeleted == false || e.IsDeleted == null)
-                                && !m.IsDeleted
-                                && !r.IsDeleted
                           orderby e.Date descending
                           select new UserExpenseDto
                           {
@@ -79,7 +74,6 @@ namespace Infrastructure.Repositories
                 .AsNoTracking()
                 .Where(e => e.RoomId == roomId
                             && (e.MemberId == payerMemberId || e.MemberId == receiverMemberId)
-                            && (e.IsDeleted == false || e.IsDeleted == null)
                             && e.Date >= monthStart
                             && e.Date <= monthEnd)
                 .ToListAsync();
@@ -89,9 +83,7 @@ namespace Infrastructure.Repositories
         {
             return await _context.Expenses
                 .AsNoTracking()
-                .Where(e => e.RoomId == roomId &&
-                            (e.IsDeleted == false || e.IsDeleted == null) &&
-                            e.Date >= startDate)
+                .Where(e => e.RoomId == roomId && e.Date >= startDate)
                 .ToListAsync();
         }
 
@@ -102,9 +94,7 @@ namespace Infrastructure.Repositories
                 .Include(e => e.Member)
                 .Include(e => e.ExpenseSplits)
                 .Where(e => e.RoomId == roomId &&
-                            (e.IsDeleted == false || e.IsDeleted == null) &&
-                            e.Date >= startDate && e.Date < endDateExclusive &&
-                            e.Member != null && !e.Member.IsDeleted)
+                            e.Date >= startDate && e.Date < endDateExclusive)
                 .OrderByDescending(e => e.Date)
                 .ThenByDescending(e => e.ExpenseId)
                 .ToListAsync();
@@ -114,7 +104,7 @@ namespace Infrastructure.Repositories
         {
             return await _context.Expenses
                 .AsNoTracking()
-                .Where(e => e.RoomId == roomId && (e.IsDeleted == false || e.IsDeleted == null))
+                .Where(e => e.RoomId == roomId)
                 .Select(e => new { e.Date.Year, e.Date.Month })
                 .Distinct()
                 .OrderByDescending(x => x.Year)
@@ -123,11 +113,31 @@ namespace Infrastructure.Repositories
                 .ToListAsync();
         }
 
+        public Task<DateTime?> GetLatestExpenseDateAsync(int roomId)
+        {
+            return _context.Expenses.AsNoTracking()
+                                    .Where(e => e.RoomId == roomId)
+                                    .MaxAsync(e => (DateTime?)e.Date);
+        }
+
+        public async Task<IReadOnlyList<DateTime>> GetDistinctExpenseMonthsAsync(int roomId)
+        {
+            var months = await _context.Expenses
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(e => e.RoomId == roomId)
+                .Select(e => new { e.Date.Year, e.Date.Month })
+                .Distinct()
+                .ToListAsync();
+
+            return months.Select(m => new DateTime(m.Year, m.Month, 1)).ToList();
+        }
+
         public async Task<IReadOnlyList<string>> GetExpenseMonthsByUserId(string userId)
         {
             var memberIds = await _context.Members
                 .AsNoTracking()
-                .Where(m => m.ApplicationUserId == userId && !m.IsDeleted)
+                .Where(m => m.ApplicationUserId == userId)
                 .Select(m => m.MemberId)
                 .ToListAsync();
 
@@ -136,7 +146,7 @@ namespace Infrastructure.Repositories
 
             return await _context.Expenses
                 .AsNoTracking()
-                .Where(e => memberIds.Contains(e.MemberId) && (e.IsDeleted == false || e.IsDeleted == null))
+                .Where(e => memberIds.Contains(e.MemberId))
                 .Select(e => new { e.Date.Year, e.Date.Month })
                 .Distinct()
                 .OrderByDescending(x => x.Year)
@@ -167,9 +177,7 @@ namespace Infrastructure.Repositories
         public async Task<decimal> GetTotalRoomExpenses(int roomId, DateTime start, DateTime end)
         {
             return await _context.Expenses
-                .Where(e => e.RoomId == roomId &&
-                            (e.IsDeleted == false || e.IsDeleted == null) &&
-                            e.Date >= start && e.Date <= end)
+                .Where(e => e.RoomId == roomId && e.Date >= start && e.Date <= end)
                 .SumAsync(e => e.Amount);
         }
 
@@ -184,9 +192,7 @@ namespace Infrastructure.Repositories
 
         public Task<bool> IsExpenseExistForUser(Expense expense)
         {
-            return AnyAsync(x => x.ExpenseId == expense.ExpenseId &&
-                                 x.RoomId == expense.RoomId &&
-                                 (x.IsDeleted == false || x.IsDeleted == null));
+            return AnyAsync(x => x.ExpenseId == expense.ExpenseId && x.RoomId == expense.RoomId);
         }
     }
 }

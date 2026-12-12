@@ -4,10 +4,8 @@ namespace Infrastructure.Repositories
 {
     public class PasswordResetLinkRepository : Repository<PasswordResetLink>, IPasswordResetLinkRepository
     {
-        private readonly AppDbContext _context;
         public PasswordResetLinkRepository(AppDbContext context) : base(context)
         {
-            _context = context;
         }
         public async Task AddPasswordResetLink(PasswordResetLink passwordResetLink)
         {

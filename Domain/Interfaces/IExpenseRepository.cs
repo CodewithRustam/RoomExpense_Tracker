@@ -20,6 +20,10 @@ namespace Domain.Interfaces
 
         Task<IReadOnlyList<string>> GetExpenseMonthsByUserId(string userId);
 
+        Task<DateTime?> GetLatestExpenseDateAsync(int roomId);
+
+        Task<IReadOnlyList<DateTime>> GetDistinctExpenseMonthsAsync(int roomId);
+
         Task<(IReadOnlyList<MemberExpensesDto> Members, IReadOnlyList<CategoryExpenseDto> Categories, IReadOnlyList<CategoryExpenseDto> TopSpends)> GetMonthlyExpensesTrendAsync(int roomId, DateTime targetMonth);
 
         Task<decimal> GetTotalRoomExpenses(int roomId, DateTime start, DateTime end);

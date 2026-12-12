@@ -185,7 +185,6 @@ namespace Services.BackgroundJobs
 
             var expensesByRoom = context.Expenses
                 .Where(e => e.Member.ApplicationUserId == user.Id &&
-                            (e.IsDeleted == false || e.IsDeleted == null) &&
                             e.Date.Year == referenceDate.Year &&
                             e.Date.Month == referenceDate.Month)
                 .Include(e => e.Room)

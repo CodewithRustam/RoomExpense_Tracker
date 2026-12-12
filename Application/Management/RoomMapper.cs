@@ -1,13 +1,27 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
-
-namespace Services.Management
+﻿namespace Services.Management
 {
     public class RoomMapper : IRoomMapper
     {
+        public IReadOnlyList<RoomResponse> MapToRoomResponses(IReadOnlyList<RoomSummaryDto> rooms)
+        {
+            if (rooms == null || rooms.Count == 0)
+                return Array.Empty<RoomResponse>();
+
+            return rooms.Select(r => new RoomResponse
+            {
+                RoomId = r.RoomId,
+                Name = r.Name,
+                CreatedByUserId = r.CreatedByUserId,
+                CreatedDate = r.CreatedDate,
+                MemberNames = string.Join(", ", r.MemberNames),
+                TotalAmount = r.TotalAmount,
+                Type = "Private",
+                IconName = string.Empty,
+                Status = r.IsDeleted ? "Deleted" : "Active",
+                Month = r.LatestMonthLabel
+            }).ToList();
+        }
+
         public IReadOnlyList<RoomResponse> MapToRoomResponses(IReadOnlyList<Room> rooms)
         {
             if (rooms == null || !rooms.Any()) return Array.Empty<RoomResponse>();
@@ -35,7 +49,7 @@ namespace Services.Management
                 var totalAmount = r.Expenses
                     .Where(e => e.Date.Month == lastExpenseDate.Month &&
                                 e.Date.Year == lastExpenseDate.Year &&
-                                (e.IsDeleted == false || e.IsDeleted == null))
+                                e.IsDeleted != true)
                     .Sum(e => e.Amount);
 
                 return new RoomResponse

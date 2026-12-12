@@ -1,12 +1,15 @@
 ﻿using System.Diagnostics;
 using System.Text;
-using System.Text.RegularExpressions; // Added for Regex
+using System.Text.RegularExpressions;
 using Serilog;
 
 namespace AppExpenseTrackerApi.Middlewares
 {
     public class LogEnrichmentMiddleware
     {
+        private const int MaxLoggedPayloadLength = 4096;
+        private static readonly Regex RoomIdRegex = new(@"""roomId""\s*:\s*(\d+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex SensitivePasswordRegex = new(@"(""[^""]*password[^""]*""\s*:\s*"")((?:\\.|[^""\\])*)("")", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private readonly RequestDelegate _next;
 
         public LogEnrichmentMiddleware(RequestDelegate next)
@@ -16,67 +19,59 @@ namespace AppExpenseTrackerApi.Middlewares
 
         public async Task InvokeAsync(HttpContext context, ICurrentUserService currentUser, IDiagnosticContext diagnosticContext)
         {
+            var path = context.Request.Path;
+            if (!path.StartsWithSegments("/api"))
+            {
+                await _next(context);
+                return;
+            }
+
             var sw = Stopwatch.StartNew();
             var userId = currentUser?.UserName;
+            var pathValue = path.Value ?? string.Empty;
 
-            // 1. Try to get RoomId from Query String (Common for GET)
             string roomIdStr = context.Request.Query["roomId"].ToString();
-
-            // 2. Capture Request Data
-            string requestData = context.Request.Method == "GET"
+            string requestData = HttpMethods.IsGet(context.Request.Method)
                 ? context.Request.QueryString.Value ?? string.Empty
-                : await ReadRequestBody(context);
+                : await ReadRequestBodyAsync(context);
 
-            // 3. If RoomId not in Query, try to find it in the Body (Common for POST/PUT)
             if (string.IsNullOrEmpty(roomIdStr) && !string.IsNullOrEmpty(requestData))
             {
-                // Regex looks for "roomId": 123 or "RoomId": 123
-                var match = Regex.Match(requestData, @"""roomId""\s*:\s*(\d+)", RegexOptions.IgnoreCase);
+                var match = RoomIdRegex.Match(requestData);
                 if (match.Success)
                 {
                     roomIdStr = match.Groups[1].Value;
                 }
             }
-            if (context.Request.Path.Value.Contains("login", StringComparison.OrdinalIgnoreCase))
+
+            if (pathValue.Contains("/account/", StringComparison.OrdinalIgnoreCase))
             {
                 requestData = MaskSensitiveData(requestData);
             }
-            // 4. Setup Response Body Capture
+
             var originalBodyStream = context.Response.Body;
             using var responseBodyMemoryStream = new MemoryStream();
             context.Response.Body = responseBodyMemoryStream;
 
             try
             {
-                await _next(context); // Execute API
+                await _next(context);
 
-                // 5. Capture Response Data
                 responseBodyMemoryStream.Position = 0;
-                string responseData = await new StreamReader(responseBodyMemoryStream).ReadToEndAsync();
+                string responseData = await ReadTruncatedResponseAsync(responseBodyMemoryStream);
 
-                // Reset position and copy back to original stream
                 responseBodyMemoryStream.Position = 0;
                 await responseBodyMemoryStream.CopyToAsync(originalBodyStream);
 
                 sw.Stop();
 
-                // 6. Push to DiagnosticContext for Serilog
                 diagnosticContext.Set("UserId", userId);
-                diagnosticContext.Set("RequestUrl", context.Request.Path.Value);
-                diagnosticContext.Set("RequestData", requestData);
+                diagnosticContext.Set("RequestUrl", pathValue);
+                diagnosticContext.Set("RequestData", Truncate(requestData));
                 diagnosticContext.Set("ResponseData", responseData);
                 diagnosticContext.Set("StatusCode", context.Response.StatusCode);
                 diagnosticContext.Set("TimeTakenMs", sw.Elapsed.TotalMilliseconds);
-
-                // Safely set RoomId as an integer if possible
-                if (int.TryParse(roomIdStr, out int roomIdInt))
-                {
-                    diagnosticContext.Set("RoomId", roomIdInt);
-                }
-                else
-                {
-                    diagnosticContext.Set("RoomId", null);
-                }
+                diagnosticContext.Set("RoomId", int.TryParse(roomIdStr, out int roomIdInt) ? roomIdInt : null);
             }
             catch (Exception)
             {
@@ -89,20 +84,41 @@ namespace AppExpenseTrackerApi.Middlewares
             }
         }
 
-        private async Task<string> ReadRequestBody(HttpContext context)
+        private static async Task<string> ReadRequestBodyAsync(HttpContext context)
         {
             context.Request.EnableBuffering();
-            using var reader = new StreamReader(context.Request.Body, Encoding.UTF8, true, 1024, true);
+            using var reader = new StreamReader(context.Request.Body, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 1024, leaveOpen: true);
             var body = await reader.ReadToEndAsync();
             context.Request.Body.Position = 0;
             return body;
         }
-        private string MaskSensitiveData(string json)
-        {
-            if (string.IsNullOrEmpty(json)) return json;
 
-            // Regex to find "password": "..." and replace the value
-            return Regex.Replace(json, @"(""password""\s*:\s*"")(.*?)("")", "$1*******$3", RegexOptions.IgnoreCase);
+        private static async Task<string> ReadTruncatedResponseAsync(MemoryStream stream)
+        {
+            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 1024, leaveOpen: true);
+            char[] buffer = new char[MaxLoggedPayloadLength + 1];
+            int charsRead = await reader.ReadBlockAsync(buffer, 0, buffer.Length);
+            bool truncated = charsRead > MaxLoggedPayloadLength;
+            int length = truncated ? MaxLoggedPayloadLength : charsRead;
+            return truncated
+                ? string.Concat(new ReadOnlySpan<char>(buffer, 0, length), "...[truncated]")
+                : new string(buffer, 0, length);
+        }
+
+        private static string MaskSensitiveData(string json)
+        {
+            if (string.IsNullOrEmpty(json))
+                return json;
+
+            return SensitivePasswordRegex.Replace(json, "$1*******$3");
+        }
+
+        private static string Truncate(string value)
+        {
+            if (string.IsNullOrEmpty(value) || value.Length <= MaxLoggedPayloadLength)
+                return value;
+
+            return string.Concat(value.AsSpan(0, MaxLoggedPayloadLength), "...[truncated]");
         }
     }
 }
