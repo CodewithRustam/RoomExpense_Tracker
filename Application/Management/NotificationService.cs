@@ -1,8 +1,17 @@
-﻿namespace Services.Management
+﻿using System.Collections.Concurrent;
+
+namespace Services.Management
 {
     public class NotificationService
     {
-        public async Task<(string Title, string Body)> SendExpenseNotificationAsync(
+        private readonly ILogger<NotificationService> _logger;
+
+        public NotificationService(ILogger<NotificationService> logger)
+        {
+            _logger = logger;
+        }
+
+        public async Task<(string Title, string Body, List<string> InvalidTokens)> SendExpenseNotificationAsync(
             List<string> deviceTokens,
             string? expenseName,
             decimal amount,
@@ -13,24 +22,48 @@
         {
             var title = isUpdated ? "Expense Updated" : "New Expense Added";
             var body = $"Expense {(isUpdated ? "updated" : "added")} by {userName} — {expenseName}: ₹{amount} ({roomName}).";
+            var invalidTokens = new ConcurrentBag<string>();
 
-            if (deviceTokens != null && deviceTokens.Any())
+            if (deviceTokens != null && deviceTokens.Count > 0)
             {
-                var tasks = deviceTokens.Select(token => FirebaseMessaging.DefaultInstance.SendAsync(new Message
+                var distinctTokens = deviceTokens
+                    .Where(t => !string.IsNullOrWhiteSpace(t))
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+
+                var tasks = distinctTokens.Select(async token =>
                 {
-                    Token = token,
-                    Notification = new Notification
+                    try
                     {
-                        Title = title,
-                        Body = body
-                    },
-                    Data = new Dictionary<string, string> { { "roomId", roomId.ToString() } }
-                }));
+                        await FirebaseMessaging.DefaultInstance.SendAsync(new Message
+                        {
+                            Token = token,
+                            Notification = new Notification
+                            {
+                                Title = title,
+                                Body = body
+                            },
+                            Data = new Dictionary<string, string> { { "roomId", roomId.ToString() } }
+                        });
+                    }
+                    catch (FirebaseMessagingException ex) when (
+                        ex.MessagingErrorCode == MessagingErrorCode.Unregistered ||
+                        ex.MessagingErrorCode == MessagingErrorCode.InvalidArgument ||
+                        ex.MessagingErrorCode == MessagingErrorCode.SenderIdMismatch)
+                    {
+                        invalidTokens.Add(token);
+                        _logger.LogInformation("Pruning dead FCM token ({Code}) for room {RoomId}", ex.MessagingErrorCode, roomId);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "FCM send failed for a device token in room {RoomId}", roomId);
+                    }
+                });
 
                 await Task.WhenAll(tasks);
             }
 
-            return (title, body);
+            return (title, body, invalidTokens.Distinct(StringComparer.Ordinal).ToList());
         }
     }
 }

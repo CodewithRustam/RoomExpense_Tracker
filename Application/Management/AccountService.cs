@@ -5,6 +5,7 @@ namespace Services.Management
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly IMemberRepository _memberRepo;
         private readonly IRefreshTokenRepository _refreshTokenRepo;
+        private readonly IUserDeviceRepository _userDeviceRepo;
         private readonly IExpenseRepository _expenseRepo;
         private readonly IRoomCacheService _roomCacheService;
         private readonly IExpenseCacheService _expenseCacheService;
@@ -15,6 +16,7 @@ namespace Services.Management
             UserManager<ApplicationUser> userManager,
             IMemberRepository memberRepo,
             IRefreshTokenRepository refreshTokenRepo,
+            IUserDeviceRepository userDeviceRepo,
             IExpenseRepository expenseRepo,
             IRoomCacheService roomCacheService,
             IExpenseCacheService expenseCacheService,
@@ -24,6 +26,7 @@ namespace Services.Management
             _userManager = userManager;
             _memberRepo = memberRepo;
             _refreshTokenRepo = refreshTokenRepo;
+            _userDeviceRepo = userDeviceRepo;
             _expenseRepo = expenseRepo;
             _roomCacheService = roomCacheService;
             _expenseCacheService = expenseCacheService;
@@ -110,7 +113,8 @@ namespace Services.Management
             if (user == null || await _userManager.IsLockedOutAsync(user))
                 return ApiResponse<UserProfileResponse>.Fail(null, "User not found.");
 
-            return ApiResponse<UserProfileResponse>.SuccessRes(MapProfile(user), "Profile retrieved successfully.");
+            bool hasDevice = await _userDeviceRepo.HasDeviceForUserAsync(userId, ct) || !string.IsNullOrWhiteSpace(user.DeviceToken);
+            return ApiResponse<UserProfileResponse>.SuccessRes(MapProfile(user, hasDevice), "Profile retrieved successfully.");
         }
 
         public async Task<ApiResponse<UpdateProfileResponse>> UpdateProfileAsync(
@@ -131,12 +135,13 @@ namespace Services.Management
             string? normalizedPhone = string.IsNullOrWhiteSpace(request.PhoneNumber) ? null : request.PhoneNumber.Trim();
             bool phoneChanged = !string.Equals(user.PhoneNumber, normalizedPhone, StringComparison.Ordinal);
 
+            bool hasDeviceNoChange = await _userDeviceRepo.HasDeviceForUserAsync(userId, ct) || !string.IsNullOrWhiteSpace(user.DeviceToken);
             if (!nameChanged && !phoneChanged)
             {
                 return ApiResponse<UpdateProfileResponse>.SuccessRes(
                     new UpdateProfileResponse
                     {
-                        Profile = MapProfile(user)
+                        Profile = MapProfile(user, hasDeviceNoChange)
                     },
                     "No changes detected.");
             }
@@ -202,7 +207,7 @@ namespace Services.Management
             return ApiResponse<UpdateProfileResponse>.SuccessRes(
                 new UpdateProfileResponse
                 {
-                    Profile = MapProfile(user),
+                    Profile = MapProfile(user, hasDeviceNoChange),
                     Token = clientToken,
                     Encrypted = isEncrypted
                 },
@@ -223,6 +228,7 @@ namespace Services.Management
                 return ApiResponse.Fail(string.Join(", ", result.Errors.Select(e => e.Description)));
 
             await _refreshTokenRepo.RevokeAllActiveForUserAsync(userId, DateTime.UtcNow, ct);
+            await _userDeviceRepo.RemoveDeviceTokenAsync(userId, null, ct);
             return ApiResponse.SuccessRes("Password changed successfully.");
         }
 
@@ -264,6 +270,7 @@ namespace Services.Management
             }
 
             await _refreshTokenRepo.RevokeAllActiveForUserAsync(userId, DateTime.UtcNow, ct);
+            await _userDeviceRepo.RemoveDeviceTokenAsync(userId, null, ct);
 
             // Anonymize and lock account instead of hard-deleting AspNetUsers (avoids cascade-deleting shared Rooms)
             string anonSuffix = Guid.NewGuid().ToString("N")[..12];
@@ -320,14 +327,14 @@ namespace Services.Management
             };
         }
 
-        private static UserProfileResponse MapProfile(ApplicationUser user) => new()
+        private static UserProfileResponse MapProfile(ApplicationUser user, bool hasDeviceToken) => new()
         {
             Id = user.Id,
             UserName = user.UserName ?? string.Empty,
             Email = user.Email ?? string.Empty,
             PhoneNumber = user.PhoneNumber,
             EmailConfirmed = user.EmailConfirmed,
-            HasDeviceToken = !string.IsNullOrWhiteSpace(user.DeviceToken),
+            HasDeviceToken = hasDeviceToken,
             UpdatedDate = user.UpdatedDate
         };
     }

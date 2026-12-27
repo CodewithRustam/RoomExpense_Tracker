@@ -6,6 +6,7 @@
         Task<ApiResponse> MarkAllReadAsync(CancellationToken ct = default);
         Task<ApiResponse> ClearAllAsync(CancellationToken ct = default);
         Task<ApiResponse> DeleteNotificationAsync(int notificationId);
-        Task<ApiResponse> RegisterDeviceAsync(string deviceToken);
+        Task<ApiResponse> RegisterDeviceAsync(string deviceToken, string? platform = null);
+        Task<ApiResponse> UnregisterDeviceAsync(string? deviceToken = null);
     }
 }

@@ -17,6 +17,7 @@ namespace Infrastructure.Data
         public DbSet<RoomInvitation> RoomInvitations { get; set; }
         public DbSet<EmailTemplate> EmailTemplates { get; set; }
         public DbSet<UserRefreshToken> RefreshTokens { get; set; }
+        public DbSet<UserDevice> UserDevices { get; set; }
 
         public DbSet<DataProtectionKey> DataProtectionKeys { get; set; } = null!;
 
@@ -200,6 +201,29 @@ namespace Infrastructure.Data
                       .IsUnique();
 
                 entity.HasIndex(rt => new { rt.UserId, rt.RevokedAt });
+            });
+
+            modelBuilder.Entity<UserDevice>(entity =>
+            {
+                entity.HasKey(d => d.Id);
+
+                entity.HasOne(d => d.User)
+                      .WithMany()
+                      .HasForeignKey(d => d.UserId)
+                      .OnDelete(DeleteBehavior.Cascade);
+
+                entity.Property(d => d.DeviceToken)
+                      .HasMaxLength(512)
+                      .IsRequired();
+
+                entity.Property(d => d.Platform)
+                      .HasMaxLength(32)
+                      .IsRequired();
+
+                entity.HasIndex(d => d.DeviceToken)
+                      .IsUnique();
+
+                entity.HasIndex(d => d.UserId);
             });
         }
     }

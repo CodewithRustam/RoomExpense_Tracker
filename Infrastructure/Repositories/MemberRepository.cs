@@ -106,11 +106,34 @@
 
         public async Task<IReadOnlyList<string?>> GetDeviceTokensAsync(int roomId, string? userId)
         {
-            return await _context.Members
-                   .AsNoTracking()
-                   .Where(m => m.RoomId == roomId && m.ApplicationUserId != userId && !m.IsPending && m.LeftDate == null && m.ApplicationUser!.DeviceToken != null)
-                   .Select(m => m.ApplicationUser!.DeviceToken)
-                   .ToListAsync();
+            var activeMemberUserIds = _context.Members
+                .AsNoTracking()
+                .Where(m => m.RoomId == roomId
+                            && m.ApplicationUserId != userId
+                            && !m.IsPending
+                            && m.LeftDate == null
+                            && m.ApplicationUserId != null)
+                .Select(m => m.ApplicationUserId!);
+
+            var multiDeviceTokens = await _context.UserDevices
+                .AsNoTracking()
+                .Where(d => activeMemberUserIds.Contains(d.UserId))
+                .Select(d => d.DeviceToken)
+                .ToListAsync();
+
+            var legacyTokens = await _context.Users
+                .AsNoTracking()
+                .Where(u => activeMemberUserIds.Contains(u.Id) && u.DeviceToken != null && u.DeviceToken != string.Empty)
+                .Select(u => u.DeviceToken!)
+                .ToListAsync();
+
+            return multiDeviceTokens
+                .Concat(legacyTokens)
+                .Where(t => !string.IsNullOrWhiteSpace(t))
+                .Select(t => t.Trim())
+                .Distinct(StringComparer.Ordinal)
+                .Cast<string?>()
+                .ToList();
         }
 
         public Task<bool> IsActiveMemberAsync(int roomId, string? userId)

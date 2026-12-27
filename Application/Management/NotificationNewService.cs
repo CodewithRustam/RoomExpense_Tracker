@@ -4,19 +4,19 @@
     {
         private readonly IUnitOfWork _uow;
         private readonly INotificationRepository _notificationRepository;
+        private readonly IUserDeviceRepository _userDeviceRepository;
         private readonly ICurrentUserService _currentUser;
-        private readonly UserManager<ApplicationUser> _userManager;
 
         public NotificationNewService(
             IUnitOfWork uow,
             INotificationRepository notificationRepository,
-            ICurrentUserService currentUser,
-            UserManager<ApplicationUser> userManager)
+            IUserDeviceRepository userDeviceRepository,
+            ICurrentUserService currentUser)
         {
             _uow = uow;
             _notificationRepository = notificationRepository;
+            _userDeviceRepository = userDeviceRepository;
             _currentUser = currentUser;
-            _userManager = userManager;
         }
 
         public async Task<ApiResponse> GetNotificationsAsync(int limit = 30, CancellationToken ct = default)
@@ -78,25 +78,24 @@
             return ApiResponse.SuccessRes("Notification deleted.");
         }
 
-        public async Task<ApiResponse> RegisterDeviceAsync(string deviceToken)
+        public async Task<ApiResponse> RegisterDeviceAsync(string deviceToken, string? platform = null)
         {
             string? userId = _currentUser.UserId;
             if (string.IsNullOrEmpty(userId)) return ApiResponse.Fail("User not found.");
 
             if (string.IsNullOrWhiteSpace(deviceToken)) return ApiResponse.Fail("Invalid device token.");
 
-            var user = await _userManager.FindByIdAsync(userId);
-            if (user == null) return ApiResponse.Fail("User not found in system.");
-
-            user.DeviceToken = deviceToken;
-            user.UpdatedBy = $"Updated by: {userId}";
-            user.UpdatedDate = DateTimeProvider.NowIST;
-
-            var result = await _userManager.UpdateAsync(user);
-            if (!result.Succeeded)
-                return ApiResponse.Fail("Failed to register device token.");
-
+            await _userDeviceRepository.UpsertDeviceTokenAsync(userId, deviceToken, platform);
             return ApiResponse.SuccessRes("Device registered successfully.");
+        }
+
+        public async Task<ApiResponse> UnregisterDeviceAsync(string? deviceToken = null)
+        {
+            string? userId = _currentUser.UserId;
+            if (string.IsNullOrEmpty(userId)) return ApiResponse.Fail("User not found.");
+
+            await _userDeviceRepository.RemoveDeviceTokenAsync(userId, deviceToken);
+            return ApiResponse.SuccessRes("Device unregistered successfully.");
         }
     }
 }

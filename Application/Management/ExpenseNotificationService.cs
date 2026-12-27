@@ -26,18 +26,27 @@ namespace Services.Management
 
                     var notifService = sp.GetRequiredService<NotificationService>();
                     var memberRepo = sp.GetRequiredService<IMemberRepository>();
+                    var userDeviceRepo = sp.GetRequiredService<IUserDeviceRepository>();
                     var roomRepo = sp.GetRequiredService<IRoomRepository>();
                     var uow = sp.GetRequiredService<IUnitOfWork>();
 
                     var tokens = await memberRepo.GetDeviceTokensAsync(roomId, userId);
-                    if (tokens == null || !tokens.Any()) return;
+                    var validTokens = tokens?
+                        .Where(t => !string.IsNullOrWhiteSpace(t))
+                        .Select(t => t!)
+                        .ToList() ?? new List<string>();
 
                     var roomName = await roomRepo.GetRoomNameAsync(roomId, ct);
 
                     var result = await notifService.SendExpenseNotificationAsync(
-                        tokens.Select(t => t!).ToList(), item, amount, userName, roomName, roomId, isUpdate);
+                        validTokens, item, amount, userName, roomName, roomId, isUpdate);
 
-                    var members = await memberRepo.GetAllAsync(m => m.RoomId == roomId && m.ApplicationUserId != userId);
+                    if (result.InvalidTokens.Count > 0)
+                    {
+                        await userDeviceRepo.RemoveInvalidTokensAsync(result.InvalidTokens, ct);
+                    }
+
+                    var members = await memberRepo.GetAllAsync(m => m.RoomId == roomId && m.ApplicationUserId != userId && !m.IsPending && m.LeftDate == null && m.ApplicationUserId != null);
                     if (members == null || !members.Any()) return;
 
                     var notifications = members.Select(m => new PushNotification

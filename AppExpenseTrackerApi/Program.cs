@@ -170,6 +170,7 @@ namespace AppExpenseTrackerApi
                 builder.Services.AddScoped<IExpenseSummaryReportRepository, ExpenseSummaryReportRepository>();
                 builder.Services.AddScoped<IPasswordResetLinkRepository, PasswordResetLinkRepository>();
                 builder.Services.AddScoped<INotificationRepository, NotificationRepository>();
+                builder.Services.AddScoped<IUserDeviceRepository, UserDeviceRepository>();
                 builder.Services.AddScoped<IRefreshTokenRepository, RefreshTokenRepository>();
 
                 // 2. Mappers & Math Services (Singletons - Highly Performant)
@@ -393,6 +394,39 @@ namespace AppExpenseTrackerApi
                             );
                             CREATE UNIQUE INDEX [IX_RefreshTokens_TokenHash] ON [RefreshTokens] ([TokenHash]);
                             CREATE INDEX [IX_RefreshTokens_UserId_RevokedAt] ON [RefreshTokens] ([UserId], [RevokedAt]);
+                        END
+
+                        IF OBJECT_ID('[UserDevices]', 'U') IS NULL
+                        BEGIN
+                            CREATE TABLE [UserDevices] (
+                                [Id] INT IDENTITY(1,1) NOT NULL CONSTRAINT [PK_UserDevices] PRIMARY KEY CLUSTERED,
+                                [UserId] NVARCHAR(450) NOT NULL,
+                                [DeviceToken] NVARCHAR(512) NOT NULL,
+                                [Platform] NVARCHAR(32) NOT NULL,
+                                [CreatedAt] DATETIME2 NOT NULL,
+                                [LastSeenAt] DATETIME2 NOT NULL,
+                                CONSTRAINT [FK_UserDevices_AspNetUsers_UserId] FOREIGN KEY ([UserId]) REFERENCES [AspNetUsers]([Id]) ON DELETE CASCADE
+                            );
+                            CREATE UNIQUE INDEX [IX_UserDevices_DeviceToken] ON [UserDevices] ([DeviceToken]);
+                            CREATE INDEX [IX_UserDevices_UserId] ON [UserDevices] ([UserId]);
+
+                            ;WITH DeduplicatedTokens AS (
+                                SELECT
+                                    LTRIM(RTRIM([DeviceToken])) AS [Token],
+                                    MAX([Id]) AS [UserId],
+                                    COALESCE(MAX([UpdatedDate]), DATEADD(MINUTE, 330, GETUTCDATE())) AS [SeenAt]
+                                FROM [AspNetUsers]
+                                WHERE [DeviceToken] IS NOT NULL
+                                  AND LTRIM(RTRIM([DeviceToken])) <> ''
+                                  AND ([LockoutEnd] IS NULL OR [LockoutEnd] < GETUTCDATE())
+                                GROUP BY LTRIM(RTRIM([DeviceToken]))
+                            )
+                            INSERT INTO [UserDevices] ([UserId], [DeviceToken], [Platform], [CreatedAt], [LastSeenAt])
+                            SELECT dt.[UserId], dt.[Token], 'unknown', dt.[SeenAt], dt.[SeenAt]
+                            FROM DeduplicatedTokens dt
+                            WHERE NOT EXISTS (
+                                SELECT 1 FROM [UserDevices] ud WHERE ud.[DeviceToken] = dt.[Token]
+                            );
                         END";
                     sqlCmd.ExecuteNonQuery();
                 }

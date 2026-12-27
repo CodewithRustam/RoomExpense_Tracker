@@ -46,7 +46,14 @@
             if (model == null || string.IsNullOrWhiteSpace(model.DeviceToken))
                 return BadRequest(ApiResponse.Fail("Device token is required."));
 
-            var response = await _notificationServices.RegisterDeviceAsync(model.DeviceToken);
+            var response = await _notificationServices.RegisterDeviceAsync(model.DeviceToken, model.Platform);
+            return FromResponse(response);
+        }
+
+        [HttpDelete("device")]
+        public async Task<IActionResult> UnregisterDevice([FromQuery] string? deviceToken = null)
+        {
+            var response = await _notificationServices.UnregisterDeviceAsync(deviceToken);
             return FromResponse(response);
         }
     }
