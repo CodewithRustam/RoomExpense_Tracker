@@ -66,7 +66,9 @@ BEGIN
     CREATE UNIQUE INDEX [IX_UserDevices_DeviceToken] ON [UserDevices] ([DeviceToken]);
     CREATE INDEX [IX_UserDevices_UserId] ON [UserDevices] ([UserId]);
 END
+");
 
+            migrationBuilder.Sql(@"
 -- Backfill existing single DeviceToken values from AspNetUsers safely (deduplicated per token)
 ;WITH DeduplicatedTokens AS (
     SELECT

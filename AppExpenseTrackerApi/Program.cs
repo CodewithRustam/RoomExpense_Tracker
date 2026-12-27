@@ -409,7 +409,14 @@ namespace AppExpenseTrackerApi
                             );
                             CREATE UNIQUE INDEX [IX_UserDevices_DeviceToken] ON [UserDevices] ([DeviceToken]);
                             CREATE INDEX [IX_UserDevices_UserId] ON [UserDevices] ([UserId]);
+                        END";
+                    sqlCmd.ExecuteNonQuery();
 
+                    using var backfillCmd = sqlConn.CreateCommand();
+                    backfillCmd.CommandText = @"
+                        IF OBJECT_ID('[UserDevices]', 'U') IS NOT NULL
+                           AND NOT EXISTS (SELECT 1 FROM [UserDevices])
+                        BEGIN
                             ;WITH DeduplicatedTokens AS (
                                 SELECT
                                     LTRIM(RTRIM([DeviceToken])) AS [Token],
@@ -428,7 +435,7 @@ namespace AppExpenseTrackerApi
                                 SELECT 1 FROM [UserDevices] ud WHERE ud.[DeviceToken] = dt.[Token]
                             );
                         END";
-                    sqlCmd.ExecuteNonQuery();
+                    backfillCmd.ExecuteNonQuery();
                 }
                 catch (Exception pkEx)
                 {
