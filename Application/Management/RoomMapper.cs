@@ -17,7 +17,7 @@
                 TotalAmount = r.TotalAmount,
                 Type = "Private",
                 IconName = string.Empty,
-                Status = r.IsDeleted ? "Deleted" : "Active",
+                Status = r.IsDeleted ? "Deleted" : (r.IsRemovedForCurrentUser ? "Removed" : "Active"),
                 Month = r.LatestMonthLabel
             }).ToList();
         }

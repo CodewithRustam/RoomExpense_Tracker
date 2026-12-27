@@ -53,14 +53,21 @@ namespace Services.Management
                 var roomId = request.RoomId;
                 var settlementMonth = request.SettlementMonth ?? DateTimeProvider.NowIST;
 
-                // 2. Authorize payer strictly by authenticated userId instead of spoofable/mutable UserName
-                var payer = await _memberRepo.GetActiveMemberByUserIdAsync(roomId, userId);
+                // 2. Authorize payer strictly by authenticated userId (allows active OR soft-removed members settling past dues)
+                var payer = await _memberRepo.GetMembershipByRoomAndUserAsync(roomId, userId);
                 var receiver = await _memberRepo.GetRecipientMemberDetails(roomId, request.ReceiverName);
 
                 // Note: We removed the Room Exists check because if members exist, the room exists.
                 if (payer == null) return (false, SettlementMessages.PayerNotFound);
                 if (receiver == null) return (false, SettlementMessages.ReceiverNotFound);
                 if (payer.MemberId == receiver.MemberId) return (false, SettlementMessages.SelfSettlement);
+
+                if (payer.LeftDate.HasValue)
+                {
+                    var maxMonthExclusive = new DateTime(payer.LeftDate.Value.Year, payer.LeftDate.Value.Month, 1).AddMonths(1);
+                    if (settlementMonth >= maxMonthExclusive)
+                        return (false, "Cannot record settlements for months after you left this room.");
+                }
 
                 // 3. Fetch monthly expenses, settlements, and room members
                 var expenses = await _expenseRepo.GetMonthlyExpenses(roomId, settlementMonth);
@@ -151,17 +158,25 @@ namespace Services.Management
             if (roomId <= 0 || string.IsNullOrEmpty(userId))
                 return ApiResponse<List<SettlementHistoryResponse>>.Fail(null, SettlementMessages.InvalidRoomId);
 
-            if (!await _memberRepo.IsActiveMemberAsync(roomId, userId))
+            var membership = await _memberRepo.GetMembershipByRoomAndUserAsync(roomId, userId, ct);
+            if (membership == null)
                 return ApiResponse<List<SettlementHistoryResponse>>.Fail(null, "You are not authorized to view settlements for this room.");
 
+            DateTime? maxMonthExclusive = membership.LeftDate.HasValue
+                ? new DateTime(membership.LeftDate.Value.Year, membership.LeftDate.Value.Month, 1).AddMonths(1)
+                : null;
+
             DateTime? startOfMonth = null;
-            DateTime? endOfMonthExclusive = null;
+            DateTime? endOfMonthExclusive = maxMonthExclusive;
             if (!string.IsNullOrWhiteSpace(month))
             {
                 if (!DateTimeParser.ParseMonthYear(month, out var parsedMonth))
                     return ApiResponse<List<SettlementHistoryResponse>>.Fail(null, ExpenseMessages.InvalidMonthFormat);
 
                 startOfMonth = new DateTime(parsedMonth.Year, parsedMonth.Month, 1);
+                if (maxMonthExclusive.HasValue && startOfMonth.Value >= maxMonthExclusive.Value)
+                    return ApiResponse<List<SettlementHistoryResponse>>.Fail(null, "You can only view settlements up to your removal date.");
+
                 endOfMonthExclusive = startOfMonth.Value.AddMonths(1);
             }
 
@@ -188,7 +203,7 @@ namespace Services.Management
                 SettlementDate = s.SettlementDate,
                 SettlementForDate = s.SettlementForDate,
                 MonthLabel = s.SettlementForDate.ToString("yyyy-MMM", CultureInfo.InvariantCulture),
-                CanDelete = isRoomCreator || s.MemberId == currentMemberId || s.PaidToMemberId == currentMemberId
+                CanDelete = !membership.LeftDate.HasValue && (isRoomCreator || s.MemberId == currentMemberId || s.PaidToMemberId == currentMemberId)
             }).ToList();
 
             return ApiResponse<List<SettlementHistoryResponse>>.SuccessRes(items, "Settlements retrieved successfully.");

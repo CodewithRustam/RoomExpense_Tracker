@@ -100,11 +100,11 @@ namespace Infrastructure.Repositories
                 .SumAsync(e => (decimal?)e.Amount, ct) ?? 0m;
         }
 
-        public async Task<IReadOnlyList<string>> GetExpenseMonths(int roomId, CancellationToken ct = default)
+        public async Task<IReadOnlyList<string>> GetExpenseMonths(int roomId, DateTime? maxDateExclusive = null, CancellationToken ct = default)
         {
             return await _context.Expenses
                 .AsNoTracking()
-                .Where(e => e.RoomId == roomId)
+                .Where(e => e.RoomId == roomId && (!maxDateExclusive.HasValue || e.Date < maxDateExclusive.Value))
                 .Select(e => new { e.Date.Year, e.Date.Month })
                 .Distinct()
                 .OrderByDescending(x => x.Year)
@@ -113,10 +113,10 @@ namespace Infrastructure.Repositories
                 .ToListAsync(ct);
         }
 
-        public Task<DateTime?> GetLatestExpenseDateAsync(int roomId, CancellationToken ct = default)
+        public Task<DateTime?> GetLatestExpenseDateAsync(int roomId, DateTime? maxDateExclusive = null, CancellationToken ct = default)
         {
             return _context.Expenses.AsNoTracking()
-                                    .Where(e => e.RoomId == roomId)
+                                    .Where(e => e.RoomId == roomId && (!maxDateExclusive.HasValue || e.Date < maxDateExclusive.Value))
                                     .MaxAsync(e => (DateTime?)e.Date, ct);
         }
 

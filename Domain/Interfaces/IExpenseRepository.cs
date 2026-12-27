@@ -16,11 +16,11 @@ namespace Domain.Interfaces
 
         Task<decimal> GetRoomTotalInRangeAsync(int roomId, DateTime startDate, DateTime endDateExclusive, CancellationToken ct = default);
 
-        Task<IReadOnlyList<string>> GetExpenseMonths(int roomId, CancellationToken ct = default);
+        Task<IReadOnlyList<string>> GetExpenseMonths(int roomId, DateTime? maxDateExclusive = null, CancellationToken ct = default);
 
         Task<IReadOnlyList<string>> GetExpenseMonthsByUserId(string userId, CancellationToken ct = default);
 
-        Task<DateTime?> GetLatestExpenseDateAsync(int roomId, CancellationToken ct = default);
+        Task<DateTime?> GetLatestExpenseDateAsync(int roomId, DateTime? maxDateExclusive = null, CancellationToken ct = default);
 
         Task<IReadOnlyList<DateTime>> GetDistinctExpenseMonthsAsync(int roomId);
 

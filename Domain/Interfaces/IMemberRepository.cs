@@ -8,6 +8,8 @@
 
         Task<Member?> GetActiveMemberByUserIdAsync(int roomId, string? userId, CancellationToken ct = default);
 
+        Task<Member?> GetMembershipByRoomAndUserAsync(int roomId, string? userId, CancellationToken ct = default);
+
         Task<IReadOnlyList<Member>> GetTrackedMembersByUserIdAsync(string userId, CancellationToken ct = default);
 
         Task<Member?> GetRecipientMemberDetails(int roomId, string paidToMemberName);

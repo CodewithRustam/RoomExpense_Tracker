@@ -7,6 +7,7 @@ namespace Domain.Entities.Dto
         public string? CreatedByUserId { get; set; }
         public DateTime CreatedDate { get; set; }
         public bool IsDeleted { get; set; }
+        public bool IsRemovedForCurrentUser { get; set; }
         public IReadOnlyList<string> MemberNames { get; set; } = Array.Empty<string>();
         public decimal TotalAmount { get; set; }
         public string? LatestMonthLabel { get; set; }

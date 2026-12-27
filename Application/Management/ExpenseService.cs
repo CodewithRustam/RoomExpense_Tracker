@@ -178,7 +178,7 @@ namespace Services.Management
                 return ApiResponse.Fail(ExpenseMessages.ExpenseNotFound);
 
             var member = await _memberRepo.GetByIdAsync(expense.MemberId);
-            if (member == null || member.ApplicationUserId != userId)
+            if (member == null || member.ApplicationUserId != userId || member.LeftDate != null)
                 return ApiResponse.Fail(ExpenseMessages.ExpenseNotFound);
 
             if (await _settlementRepo.IsMonthSettledForRoomAsync(expense.RoomId, expense.Date))
@@ -212,18 +212,27 @@ namespace Services.Management
             CancellationToken ct = default)
         {
             string? userId = _currentUser.UserId;
-            if (!await IsCurrentUserMemberOfRoomAsync(roomId, ct))
+            var membership = await _memberRepo.GetMembershipByRoomAndUserAsync(roomId, userId, ct);
+            if (membership == null)
                 return ApiResponse.Fail(ExpenseMessages.MemberNotFound);
+
+            DateTime? maxMonthExclusive = membership.LeftDate.HasValue
+                ? new DateTime(membership.LeftDate.Value.Year, membership.LeftDate.Value.Month, 1).AddMonths(1)
+                : null;
 
             DateTime currentExpenseMonth;
             if (string.IsNullOrEmpty(monthReq))
             {
-                currentExpenseMonth = await _expenseRepo.GetLatestExpenseDateAsync(roomId, ct) ?? DateTimeProvider.NowIST;
+                currentExpenseMonth = await _expenseRepo.GetLatestExpenseDateAsync(roomId, maxMonthExclusive, ct)
+                    ?? (membership.LeftDate ?? DateTimeProvider.NowIST);
             }
             else if (!DateTimeParser.ParseMonthYear(monthReq, out currentExpenseMonth))
             {
                 return ApiResponse.Fail(ExpenseMessages.InvalidMonthFormat);
             }
+
+            if (maxMonthExclusive.HasValue && currentExpenseMonth >= maxMonthExclusive.Value)
+                return ApiResponse.Fail("You can only view months up to your removal date.");
 
             if (_cacheService.TryGetRoomLedger(roomId, userId!, currentExpenseMonth, out var cachedLedger) && cachedLedger != null)
             {
@@ -249,6 +258,14 @@ namespace Services.Management
             ).ToList();
 
             var mappedExpenses = _mapper.MapToExpenseDetailResponses(expenses, userId!, isSettled);
+            if (membership.LeftDate.HasValue)
+            {
+                foreach (var mapped in mappedExpenses)
+                {
+                    mapped.IsEditShow = false;
+                }
+            }
+
             var response = new RoomExpenseResponse
             {
                 RoomId = roomId,
@@ -269,7 +286,7 @@ namespace Services.Management
                 var roomHeader = await _roomRepo.GetRoomHeaderInfoAsync(roomId, ct);
                 response.CreatedByUserId = roomHeader?.CreatedByUserId;
                 response.RoomName = roomHeader?.Name ?? string.Empty;
-                response.AvailableMonths = (await _expenseRepo.GetExpenseMonths(roomId, ct)).ToList();
+                response.AvailableMonths = (await _expenseRepo.GetExpenseMonths(roomId, maxMonthExclusive, ct)).ToList();
             }
 
             _cacheService.SetRoomLedger(roomId, userId!, currentExpenseMonth, response, epoch);
@@ -321,8 +338,16 @@ namespace Services.Management
             if (allMembers.Count == 0)
                 return ApiResponse.Fail(ExpenseMessages.NoMembersFound);
 
-            if (string.IsNullOrEmpty(_currentUser.UserId) || !allMembers.Any(m => m.ApplicationUserId == _currentUser.UserId))
+            var currentMember = allMembers.FirstOrDefault(m => m.ApplicationUserId == _currentUser.UserId && !m.IsPending);
+            if (currentMember == null)
                 return ApiResponse.Fail(ExpenseMessages.MemberNotFound);
+
+            if (currentMember.LeftDate.HasValue)
+            {
+                var maxMonthExclusive = new DateTime(currentMember.LeftDate.Value.Year, currentMember.LeftDate.Value.Month, 1).AddMonths(1);
+                if (targetMonth >= maxMonthExclusive)
+                    return ApiResponse.Fail("You can only view settlements up to your removal date.");
+            }
 
             var expenses = await _expenseRepo.GetMonthlyExpenses(roomId, targetMonth, ct);
             var settlements = await _settlementRepo.GetMonthlySettlements(roomId, targetMonth, ct);
@@ -390,7 +415,7 @@ namespace Services.Management
                 return ApiResponse.Fail(ExpenseMessages.InvalidRoomId);
 
             var allMembers = await _memberRepo.GetMembersByRoomId(roomId, userId, ct);
-            var currentMember = allMembers.FirstOrDefault(m => m.ApplicationUserId == userId);
+            var currentMember = allMembers.FirstOrDefault(m => m.ApplicationUserId == userId && !m.IsPending);
             if (currentMember == null)
                 return ApiResponse.Fail(ExpenseMessages.MemberNotFound);
 
@@ -412,10 +437,21 @@ namespace Services.Management
             var currentMonthStart = new DateTime(todayIst.Year, todayIst.Month, 1);
             var currentStart = currentMonthStart.AddMonths(-(monthCount - 1));
             var endExclusive = currentMonthStart.AddMonths(1);
+            if (currentMember.LeftDate.HasValue)
+            {
+                var maxMonthExclusive = new DateTime(currentMember.LeftDate.Value.Year, currentMember.LeftDate.Value.Month, 1).AddMonths(1);
+                if (maxMonthExclusive < endExclusive)
+                    endExclusive = maxMonthExclusive;
+            }
             var prevStart = currentStart.AddMonths(-monthCount);
 
-            var currentExpenses = (await _expenseRepo.GetRoomExpensesInRangeAsync(roomId, currentStart, endExclusive, ct)).ToList();
-            decimal previousTotal = await _expenseRepo.GetRoomTotalInRangeAsync(roomId, prevStart, currentStart, ct);
+            var currentExpenses = endExclusive > currentStart
+                ? (await _expenseRepo.GetRoomExpensesInRangeAsync(roomId, currentStart, endExclusive, ct)).ToList()
+                : new List<Expense>();
+            var prevEndExclusive = currentStart < endExclusive ? currentStart : endExclusive;
+            decimal previousTotal = prevEndExclusive > prevStart
+                ? await _expenseRepo.GetRoomTotalInRangeAsync(roomId, prevStart, prevEndExclusive, ct)
+                : 0m;
 
             decimal totalSpent = currentExpenses.Sum(e => e.Amount);
             decimal? percentageChange = previousTotal > 0
@@ -707,8 +743,13 @@ namespace Services.Management
             CancellationToken ct = default)
         {
             string? userId = _currentUser.UserId;
-            if (!await IsCurrentUserMemberOfRoomAsync(roomId, ct))
+            var membership = await _memberRepo.GetMembershipByRoomAndUserAsync(roomId, userId, ct);
+            if (membership == null)
                 return ApiResponse<ExportFileResult>.Fail(null, ExpenseMessages.MemberNotFound);
+
+            DateTime? maxMonthExclusive = membership.LeftDate.HasValue
+                ? new DateTime(membership.LeftDate.Value.Year, membership.LeftDate.Value.Month, 1).AddMonths(1)
+                : null;
 
             string normalizedFormat = (format ?? "csv").Trim().ToLowerInvariant();
             if (normalizedFormat != "csv" && normalizedFormat != "pdf")
@@ -717,12 +758,16 @@ namespace Services.Management
             DateTime targetMonth;
             if (string.IsNullOrWhiteSpace(month))
             {
-                targetMonth = await _expenseRepo.GetLatestExpenseDateAsync(roomId, ct) ?? DateTimeProvider.NowIST;
+                targetMonth = await _expenseRepo.GetLatestExpenseDateAsync(roomId, maxMonthExclusive, ct)
+                    ?? (membership.LeftDate ?? DateTimeProvider.NowIST);
             }
             else if (!DateTimeParser.ParseMonthYear(month, out targetMonth))
             {
                 return ApiResponse<ExportFileResult>.Fail(null, ExpenseMessages.InvalidMonthFormat);
             }
+
+            if (maxMonthExclusive.HasValue && targetMonth >= maxMonthExclusive.Value)
+                return ApiResponse<ExportFileResult>.Fail(null, "You can only export reports up to your removal date.");
 
             string roomName = await _roomRepo.GetRoomNameAsync(roomId, ct) ?? $"Room_{roomId}";
             var expenses = await _expenseRepo.GetMonthlyExpenses(roomId, targetMonth, ct);

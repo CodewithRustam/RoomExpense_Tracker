@@ -25,7 +25,7 @@
 
             return await _context.Members
                 .AsNoTracking()
-                .Where(m => m.ApplicationUserId == userId && m.RoomId == roomId)
+                .Where(m => m.ApplicationUserId == userId && m.RoomId == roomId && !m.IsPending && m.LeftDate == null)
                 .Select(m => m.MemberId)
                 .FirstOrDefaultAsync(ct);
         }
@@ -66,6 +66,18 @@
                     ct);
         }
 
+        public async Task<Member?> GetMembershipByRoomAndUserAsync(int roomId, string? userId, CancellationToken ct = default)
+        {
+            if (string.IsNullOrEmpty(userId)) return null;
+
+            return await _context.Members
+                .AsNoTracking()
+                .OrderByDescending(m => m.LeftDate == null)
+                .FirstOrDefaultAsync(
+                    m => m.RoomId == roomId && m.ApplicationUserId == userId && !m.IsPending,
+                    ct);
+        }
+
         public async Task<IReadOnlyList<Member>> GetTrackedMembersByUserIdAsync(string userId, CancellationToken ct = default)
         {
             if (string.IsNullOrEmpty(userId)) return Array.Empty<Member>();
@@ -96,7 +108,7 @@
         {
             return await _context.Members
                    .AsNoTracking()
-                   .Where(m => m.RoomId == roomId && m.ApplicationUserId != userId && m.ApplicationUser!.DeviceToken != null)
+                   .Where(m => m.RoomId == roomId && m.ApplicationUserId != userId && !m.IsPending && m.LeftDate == null && m.ApplicationUser!.DeviceToken != null)
                    .Select(m => m.ApplicationUser!.DeviceToken)
                    .ToListAsync();
         }
@@ -108,14 +120,14 @@
 
             return _context.Members
                 .AsNoTracking()
-                .AnyAsync(m => m.RoomId == roomId && m.ApplicationUserId == userId);
+                .AnyAsync(m => m.RoomId == roomId && m.ApplicationUserId == userId && !m.IsPending && m.LeftDate == null);
         }
 
         public async Task<IReadOnlyList<string>> GetActiveMemberApplicationUserIdsAsync(int roomId)
         {
             return await _context.Members
                 .AsNoTracking()
-                .Where(m => m.RoomId == roomId && !string.IsNullOrEmpty(m.ApplicationUserId))
+                .Where(m => m.RoomId == roomId && !string.IsNullOrEmpty(m.ApplicationUserId) && !m.IsPending && m.LeftDate == null)
                 .Select(m => m.ApplicationUserId!)
                 .ToListAsync();
         }
