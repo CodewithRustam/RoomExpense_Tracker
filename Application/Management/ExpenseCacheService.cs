@@ -195,6 +195,37 @@ namespace Services.Management
                 expectedEpoch);
         }
 
+        public long GetAiInsightsEpoch(int roomId, string userId, string range)
+        {
+            if (roomId <= 0 || string.IsNullOrWhiteSpace(userId))
+                return 0;
+
+            return _cacheStore.GetEpoch(CacheHelper.GetAiInsightsKey(roomId, userId, range));
+        }
+
+        public bool TryGetAiInsights(int roomId, string userId, string range, out AiInsightResponse? response)
+        {
+            if (roomId <= 0 || string.IsNullOrWhiteSpace(userId))
+            {
+                response = null;
+                return false;
+            }
+
+            return _cacheStore.TryGetValue(CacheHelper.GetAiInsightsKey(roomId, userId, range), out response);
+        }
+
+        public void SetAiInsights(int roomId, string userId, string range, AiInsightResponse response, long? expectedEpoch = null)
+        {
+            if (roomId <= 0 || string.IsNullOrWhiteSpace(userId) || response == null)
+                return;
+
+            _cacheStore.Set(
+                CacheHelper.GetAiInsightsKey(roomId, userId, range),
+                response,
+                DashboardAnalyticsTtl,
+                expectedEpoch);
+        }
+
         internal static void ClearRoomAndUserMonthCaches(IAppCacheStore cacheStore, int roomId, DateTime month, IEnumerable<string?> affectedUserIds)
         {
             var keysToInvalidate = new List<string>
@@ -219,6 +250,7 @@ namespace Services.Management
             {
                 keys.Add(CacheHelper.GetDashboardAnalyticsKey(roomId, userId, range, false));
                 keys.Add(CacheHelper.GetDashboardAnalyticsKey(roomId, userId, range, true));
+                keys.Add(CacheHelper.GetAiInsightsKey(roomId, userId, range));
             }
         }
 

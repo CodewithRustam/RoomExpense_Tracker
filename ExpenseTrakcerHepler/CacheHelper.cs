@@ -7,5 +7,6 @@
         public static string GetMonthlyExpenseTrendKey(int roomId, DateTime targetMonth) => $"MonthlyExpensesTrend_Room_{roomId}_{targetMonth:yyyyMM}";
         public static string GetRoomLedgerKey(int roomId, string? userId, DateTime targetMonth) => $"RoomLedger_Room_{roomId}_User_{userId}_{targetMonth:yyyyMM}";
         public static string GetDashboardAnalyticsKey(int roomId, string? userId, string range, bool summaryOnly) => $"DashboardAnalytics_Room_{roomId}_User_{userId}_{range}_{summaryOnly}";
+        public static string GetAiInsightsKey(int roomId, string? userId, string range) => $"AiInsights_Room_{roomId}_User_{userId}_{range}";
     }
 }

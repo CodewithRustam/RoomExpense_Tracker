@@ -17,5 +17,8 @@ namespace Services.Interfaces
         long GetDashboardAnalyticsEpoch(int roomId, string userId, string range, bool summaryOnly);
         bool TryGetDashboardAnalytics(int roomId, string userId, string range, bool summaryOnly, out DashboardAnalyticsResponse? response);
         void SetDashboardAnalytics(int roomId, string userId, string range, bool summaryOnly, DashboardAnalyticsResponse response, long? expectedEpoch = null);
+        long GetAiInsightsEpoch(int roomId, string userId, string range);
+        bool TryGetAiInsights(int roomId, string userId, string range, out AiInsightResponse? response);
+        void SetAiInsights(int roomId, string userId, string range, AiInsightResponse response, long? expectedEpoch = null);
     }
 }

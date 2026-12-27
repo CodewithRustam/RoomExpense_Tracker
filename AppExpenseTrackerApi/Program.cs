@@ -200,6 +200,11 @@ namespace AppExpenseTrackerApi
                 builder.Services.AddScoped<IPasswordResetLinkService, PasswordResetLinkService>();
                 builder.Services.AddScoped<INotificationServices, NotificationNewService>();
                 builder.Services.AddScoped<NotificationService>();
+                builder.Services.AddHttpClient<IAiService, AiService>(client =>
+                {
+                    client.BaseAddress = new Uri("https://generativelanguage.googleapis.com/");
+                    client.Timeout = TimeSpan.FromSeconds(12);
+                });
 
                 // 6. Background/Notification Dispatchers (Scoped) + Bounded Background Queue (Singleton)
                 builder.Services.AddSingleton<Services.Interfaces.IBackgroundWorkQueue>(_ => new Services.BackgroundJobs.BackgroundWorkQueue(1000));
