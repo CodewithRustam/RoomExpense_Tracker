@@ -311,9 +311,6 @@ namespace Services.Management
 
             var (memberDtos, categoryDtos, topSpendsDtos) = await _expenseRepo.GetMonthlyExpensesTrendAsync(roomId, targetMonth);
 
-            if (memberDtos.Count == 0 && categoryDtos.Count == 0 && topSpendsDtos.Count == 0)
-                return ApiResponse.Fail(ExpenseMessages.NoTrendData);
-
             var response = new MonthlyExpensesTrendResponse
             {
                 Months = new List<string> { targetMonth.ToString("MMMM yyyy") },
@@ -322,7 +319,10 @@ namespace Services.Management
                 TopSpends = topSpendsDtos.Select(t => new TopSpend { CategoryName = t.Category, MonthlyTotals = new List<decimal> { t.TotalAmount }, TotalAmount = t.TotalAmount, IconName = CategoryMapper.GetIconForCategory(t.Category) }).ToList()
             };
 
-            _cacheService.SetMonthlyTrend(roomId, targetMonth, response, epoch);
+            if (memberDtos.Count > 0 || categoryDtos.Count > 0 || topSpendsDtos.Count > 0)
+            {
+                _cacheService.SetMonthlyTrend(roomId, targetMonth, response, epoch);
+            }
             return ApiResponse<MonthlyExpensesTrendResponse>.SuccessRes(response, ExpenseMessages.SuccessFetch);
         }
 
