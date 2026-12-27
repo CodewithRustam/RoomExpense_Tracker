@@ -17,7 +17,8 @@ namespace Services.ViewModels.ApiViewModels
         [StringLength(50, MinimumLength = 2, ErrorMessage = "Username must be between 2 and 50 characters.")]
         public string UserName { get; set; } = string.Empty;
 
-        [Phone(ErrorMessage = "Invalid phone number format.")]
+        [RegularExpression(@"^(\d{10})?$", ErrorMessage = "Mobile number must be exactly 10 digits.")]
+        [StringLength(10, ErrorMessage = "Mobile number cannot exceed 10 digits.")]
         public string? PhoneNumber { get; set; }
     }
 

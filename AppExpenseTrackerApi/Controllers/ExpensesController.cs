@@ -1,25 +1,34 @@
-﻿namespace AppExpenseTrackerApi.Controllers
+﻿using System.Security.Cryptography;
+
+namespace AppExpenseTrackerApi.Controllers
 {
     [ApiController]
     [Route("api/[controller]")]
     [Authorize]
     public class ExpensesController : ApiControllerBase
     {
+        private static readonly TimeSpan ExportTokenTtl = TimeSpan.FromMinutes(2);
         private readonly IRoomServices _roomServices;
         private readonly IExpenseServices _expenseServices;
         private readonly ISettlementServices _settlementServices;
         private readonly IValidator<ExpenseViewModel> _validator;
+        private readonly IAppCacheStore _cacheStore;
+        private readonly IRateLimitService _rateLimitService;
 
         public ExpensesController(
             IRoomServices roomServices,
             IExpenseServices expenseServices,
             ISettlementServices settlementServices,
-            IValidator<ExpenseViewModel> validator)
+            IValidator<ExpenseViewModel> validator,
+            IAppCacheStore cacheStore,
+            IRateLimitService rateLimitService)
         {
             _roomServices = roomServices;
             _expenseServices = expenseServices;
             _settlementServices = settlementServices;
             _validator = validator;
+            _cacheStore = cacheStore;
+            _rateLimitService = rateLimitService;
         }
 
         [HttpPost]
@@ -122,6 +131,67 @@
                 return FromResponse(response);
 
             return File(response.Data.Content, response.Data.ContentType, response.Data.FileName);
+        }
+
+        [HttpPost("/api/rooms/{roomId:int}/export-link")]
+        public async Task<IActionResult> CreateExportDownloadLink(
+            int roomId,
+            [FromQuery] string? month = null,
+            [FromQuery] string format = "csv",
+            CancellationToken ct = default)
+        {
+            var userId = GetCurrentUserId();
+            if (string.IsNullOrEmpty(userId))
+                return Unauthorized(ApiResponse.Fail("User is not authenticated."));
+
+            if (_rateLimitService.IsRateLimited($"RateLimit_ExportLink_User_{userId}", 10, TimeSpan.FromMinutes(1)))
+            {
+                return StatusCode(
+                    StatusCodes.Status429TooManyRequests,
+                    ApiResponse.Fail("Too many export requests. Please wait a minute."));
+            }
+
+            var response = await _expenseServices.ExportRoomReportAsync(roomId, month, format, ct);
+            if (!response.Success || response.Data == null)
+                return FromResponse(response);
+
+            string token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
+                .TrimEnd('=')
+                .Replace('+', '-')
+                .Replace('/', '_');
+
+            _cacheStore.Set($"ExportToken_{token}", response.Data, ExportTokenTtl);
+
+            return Ok(ApiResponse<object>.SuccessRes(new
+            {
+                token,
+                path = $"exports/{token}",
+                fileName = response.Data.FileName
+            }, "Export download link ready."));
+        }
+
+        [AllowAnonymous]
+        [HttpGet("/api/exports/{token}")]
+        public IActionResult DownloadByExportToken(string token)
+        {
+            string clientIp = GetClientIpAddress();
+            if (_rateLimitService.IsRateLimited($"RateLimit_ExportDownload_IP_{clientIp}", 30, TimeSpan.FromMinutes(1)))
+            {
+                return StatusCode(
+                    StatusCodes.Status429TooManyRequests,
+                    ApiResponse.Fail("Too many download attempts. Please wait a minute."));
+            }
+
+            if (string.IsNullOrWhiteSpace(token) || token.Length > 128)
+                return NotFound(ApiResponse.Fail("Invalid or expired download link."));
+
+            if (!_cacheStore.TryGetValue<ExportFileResult>($"ExportToken_{token}", out var fileResult) || fileResult == null)
+                return NotFound(ApiResponse.Fail("Download link has expired. Please export again."));
+
+            Response.Headers["Cache-Control"] = "no-store, no-cache";
+            Response.Headers["X-Robots-Tag"] = "noindex";
+
+            return File(fileResult.Content, fileResult.ContentType, fileResult.FileName);
         }
 
         private async Task<string?> GetValidationErrorAsync(ExpenseViewModel model)

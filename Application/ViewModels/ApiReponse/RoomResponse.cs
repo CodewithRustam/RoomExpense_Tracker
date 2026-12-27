@@ -8,6 +8,7 @@
         public DateTime CreatedDate { get; set; }
         public string? MemberNames { get; set; }
         public decimal TotalAmount { get; set; }
+        public int UserExpenseCount { get; set; }
         public string? Type { get; set; }
         public string? IconName { get; set; }
         public string? Status { get; set; }

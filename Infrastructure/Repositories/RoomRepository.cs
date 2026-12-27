@@ -48,6 +48,8 @@
                         .Where(m => m.Name != null && !m.IsPending && m.LeftDate == null)
                         .Select(m => m.Name!)
                         .ToList(),
+                    UserExpenseCount = r.Expenses
+                        .Count(e => e.Member.ApplicationUserId == userId),
                     LatestExpenseDate = r.Expenses
                         .Max(e => (DateTime?)e.Date)
                 })
@@ -169,6 +171,7 @@
                     r.CreatedDate,
                     r.IsDeleted,
                     IsRemoved = r.MyMembership!.LeftDate.HasValue,
+                    r.UserExpenseCount,
                     r.MemberNames,
                     EffectiveLatestDate = r.MyMembership.LeftDate.HasValue
                         ? unsettledRemovedRooms[r.RoomId]
@@ -222,6 +225,7 @@
                     CreatedDate = r.CreatedDate,
                     IsDeleted = r.IsDeleted,
                     IsRemovedForCurrentUser = r.IsRemoved,
+                    UserExpenseCount = r.UserExpenseCount,
                     MemberNames = r.MemberNames,
                     TotalAmount = totalAmount,
                     LatestMonthLabel = monthLabel
