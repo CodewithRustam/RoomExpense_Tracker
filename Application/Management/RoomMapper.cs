@@ -16,6 +16,8 @@
                 MemberNames = string.Join(", ", r.MemberNames),
                 TotalAmount = r.TotalAmount,
                 UserExpenseCount = r.UserExpenseCount,
+                Recent10DayExpenseCount = r.Recent10DayExpenseCount,
+                LastUserExpenseDate = r.LastUserExpenseDate,
                 Type = "Private",
                 IconName = string.Empty,
                 Status = r.IsDeleted ? "Deleted" : (r.IsRemovedForCurrentUser ? "Removed" : "Active"),

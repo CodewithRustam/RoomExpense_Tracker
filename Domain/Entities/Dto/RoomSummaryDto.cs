@@ -9,6 +9,8 @@ namespace Domain.Entities.Dto
         public bool IsDeleted { get; set; }
         public bool IsRemovedForCurrentUser { get; set; }
         public int UserExpenseCount { get; set; }
+        public int Recent10DayExpenseCount { get; set; }
+        public DateTime? LastUserExpenseDate { get; set; }
         public IReadOnlyList<string> MemberNames { get; set; } = Array.Empty<string>();
         public decimal TotalAmount { get; set; }
         public string? LatestMonthLabel { get; set; }

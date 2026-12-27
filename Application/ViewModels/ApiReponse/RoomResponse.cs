@@ -9,6 +9,8 @@
         public string? MemberNames { get; set; }
         public decimal TotalAmount { get; set; }
         public int UserExpenseCount { get; set; }
+        public int Recent10DayExpenseCount { get; set; }
+        public DateTime? LastUserExpenseDate { get; set; }
         public string? Type { get; set; }
         public string? IconName { get; set; }
         public string? Status { get; set; }

@@ -29,6 +29,10 @@
             if (string.IsNullOrEmpty(userId))
                 return Array.Empty<RoomSummaryDto>();
 
+            DateTime nowIst = ExpenseTrakcerHepler.DateTimeProvider.NowIST;
+            DateTime cutoff10Days = nowIst.AddDays(-10);
+            DateTime cutoff30Days = nowIst.AddDays(-30);
+
             var rooms = await _context.Rooms
                 .AsNoTracking()
                 .Where(r => r.Members.Any(m => m.ApplicationUserId == userId && !m.IsPending))
@@ -48,8 +52,13 @@
                         .Where(m => m.Name != null && !m.IsPending && m.LeftDate == null)
                         .Select(m => m.Name!)
                         .ToList(),
+                    Recent10DayExpenseCount = r.Expenses
+                        .Count(e => e.Member.ApplicationUserId == userId && e.CreatedDate >= cutoff10Days),
                     UserExpenseCount = r.Expenses
-                        .Count(e => e.Member.ApplicationUserId == userId),
+                        .Count(e => e.Member.ApplicationUserId == userId && e.CreatedDate >= cutoff30Days),
+                    LastUserExpenseDate = r.Expenses
+                        .Where(e => e.Member.ApplicationUserId == userId)
+                        .Max(e => (DateTime?)e.CreatedDate),
                     LatestExpenseDate = r.Expenses
                         .Max(e => (DateTime?)e.Date)
                 })
@@ -172,6 +181,8 @@
                     r.IsDeleted,
                     IsRemoved = r.MyMembership!.LeftDate.HasValue,
                     r.UserExpenseCount,
+                    r.Recent10DayExpenseCount,
+                    r.LastUserExpenseDate,
                     r.MemberNames,
                     EffectiveLatestDate = r.MyMembership.LeftDate.HasValue
                         ? unsettledRemovedRooms[r.RoomId]
@@ -226,11 +237,18 @@
                     IsDeleted = r.IsDeleted,
                     IsRemovedForCurrentUser = r.IsRemoved,
                     UserExpenseCount = r.UserExpenseCount,
+                    Recent10DayExpenseCount = r.Recent10DayExpenseCount,
+                    LastUserExpenseDate = r.LastUserExpenseDate,
                     MemberNames = r.MemberNames,
                     TotalAmount = totalAmount,
                     LatestMonthLabel = monthLabel
                 };
-            }).ToList();
+            })
+            .OrderBy(r => r.IsRemovedForCurrentUser)
+            .ThenByDescending(r => r.UserExpenseCount + r.Recent10DayExpenseCount)
+            .ThenByDescending(r => r.LastUserExpenseDate ?? DateTime.MinValue)
+            .ThenByDescending(r => r.CreatedDate)
+            .ToList();
         }
 
         /// <summary>

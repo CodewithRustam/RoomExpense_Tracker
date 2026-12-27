@@ -2,7 +2,7 @@
 {
     public class RoomCacheService : IRoomCacheService
     {
-        private static readonly TimeSpan RoomsCacheTtl = TimeSpan.FromDays(30);
+        private static readonly TimeSpan RoomsCacheTtl = TimeSpan.FromHours(6);
         private readonly IAppCacheStore _cacheStore;
 
         public RoomCacheService(IAppCacheStore cacheStore)
