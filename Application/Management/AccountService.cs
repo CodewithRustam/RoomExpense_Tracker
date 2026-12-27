@@ -128,6 +128,19 @@ namespace Services.Management
                 return ApiResponse<UpdateProfileResponse>.Fail(null, "Username is required.");
 
             bool nameChanged = !string.Equals(user.UserName, trimmedName, StringComparison.Ordinal);
+            string? normalizedPhone = string.IsNullOrWhiteSpace(request.PhoneNumber) ? null : request.PhoneNumber.Trim();
+            bool phoneChanged = !string.Equals(user.PhoneNumber, normalizedPhone, StringComparison.Ordinal);
+
+            if (!nameChanged && !phoneChanged)
+            {
+                return ApiResponse<UpdateProfileResponse>.SuccessRes(
+                    new UpdateProfileResponse
+                    {
+                        Profile = MapProfile(user)
+                    },
+                    "No changes detected.");
+            }
+
             if (nameChanged)
             {
                 var conflict = await _userManager.FindByNameAsync(trimmedName);
@@ -137,7 +150,7 @@ namespace Services.Management
                 user.UserName = trimmedName;
             }
 
-            user.PhoneNumber = string.IsNullOrWhiteSpace(request.PhoneNumber) ? null : request.PhoneNumber.Trim();
+            user.PhoneNumber = normalizedPhone;
             user.UpdatedDate = DateTimeProvider.NowIST;
             user.UpdatedBy = userId;
 
@@ -177,9 +190,14 @@ namespace Services.Management
                 }
             }
 
-            string rawJwt = _tokenService.GenerateJwtToken(user, deviceFingerprint);
-            bool isEncrypted = !string.IsNullOrWhiteSpace(deviceFingerprint);
-            string clientToken = isEncrypted ? _tokenService.EncryptTokenForClient(rawJwt, deviceFingerprint!) : rawJwt;
+            string? clientToken = null;
+            bool isEncrypted = false;
+            if (nameChanged)
+            {
+                string rawJwt = _tokenService.GenerateJwtToken(user, deviceFingerprint);
+                isEncrypted = !string.IsNullOrWhiteSpace(deviceFingerprint);
+                clientToken = isEncrypted ? _tokenService.EncryptTokenForClient(rawJwt, deviceFingerprint!) : rawJwt;
+            }
 
             return ApiResponse<UpdateProfileResponse>.SuccessRes(
                 new UpdateProfileResponse
