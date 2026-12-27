@@ -12,14 +12,39 @@ namespace Infrastructure.Repositories
         /// <summary>
         /// Retrieves settlements for a specific room and month using an index-friendly date range.
         /// </summary>
-        public async Task<IReadOnlyList<Settlement>> GetMonthlySettlements(int roomId, DateTime selectedMonth)
+        public async Task<IReadOnlyList<Settlement>> GetMonthlySettlements(int roomId, DateTime selectedMonth, CancellationToken ct = default)
         {
             var startOfMonth = new DateTime(selectedMonth.Year, selectedMonth.Month, 1);
             var endOfMonth = startOfMonth.AddMonths(1);
 
-            return await GetAllAsync(x => x.RoomId == roomId
-                                       && x.SettlementForDate >= startOfMonth
-                                       && x.SettlementForDate < endOfMonth);
+            return await _context.Settlements
+                .AsNoTracking()
+                .Where(x => x.RoomId == roomId
+                            && x.SettlementForDate >= startOfMonth
+                            && x.SettlementForDate < endOfMonth)
+                .ToListAsync(ct);
+        }
+
+        public async Task<IReadOnlyList<Settlement>> GetRoomSettlementsAsync(
+            int roomId,
+            DateTime? monthStart = null,
+            DateTime? monthEndExclusive = null,
+            CancellationToken ct = default)
+        {
+            IQueryable<Settlement> query = _context.Settlements
+                .AsNoTracking()
+                .Where(s => s.RoomId == roomId);
+
+            if (monthStart.HasValue && monthEndExclusive.HasValue)
+            {
+                query = query.Where(s => s.SettlementForDate >= monthStart.Value
+                                      && s.SettlementForDate < monthEndExclusive.Value);
+            }
+
+            return await query
+                .OrderByDescending(s => s.SettlementDate)
+                .ThenByDescending(s => s.SettlementId)
+                .ToListAsync(ct);
         }
 
         /// <summary>
@@ -62,14 +87,14 @@ namespace Infrastructure.Repositories
         /// <summary>
         /// Optimized check to see if a month is settled without pulling back any entity data.
         /// </summary>
-        public async Task<bool> IsMonthSettledForRoomAsync(int roomId, DateTime month)
+        public async Task<bool> IsMonthSettledForRoomAsync(int roomId, DateTime month, CancellationToken ct = default)
         {
             var startOfMonth = new DateTime(month.Year, month.Month, 1);
             var endOfMonth = startOfMonth.AddMonths(1);
 
-            return await _context.Settlements.AsNoTracking().AnyAsync(s => s.RoomId == roomId 
+            return await _context.Settlements.AsNoTracking().AnyAsync(s => s.RoomId == roomId
                                                                         && s.SettlementForDate >= startOfMonth
-                                                                        && s.SettlementForDate < endOfMonth);
+                                                                        && s.SettlementForDate < endOfMonth, ct);
         }
     }
 }

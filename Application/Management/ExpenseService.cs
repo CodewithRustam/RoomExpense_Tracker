@@ -198,30 +198,46 @@ namespace Services.Management
             return ApiResponse.SuccessRes(ExpenseMessages.SuccessDelete);
         }
 
-        public async Task<IReadOnlyList<string>> GetExpenseMonthsByUserId()
+        public async Task<IReadOnlyList<string>> GetExpenseMonthsByUserId(CancellationToken ct = default)
         {
-            return await _expenseRepo.GetExpenseMonthsByUserId(_currentUser.UserId!);
+            return await _expenseRepo.GetExpenseMonthsByUserId(_currentUser.UserId!, ct);
         }
 
-        public async Task<ApiResponse> GetRoomExpensesForApi(int roomId, string? monthReq, bool includeRoomInfo = true)
+        public async Task<ApiResponse> GetRoomExpensesForApi(
+            int roomId,
+            string? monthReq,
+            bool includeRoomInfo = true,
+            int? page = null,
+            int? pageSize = null,
+            CancellationToken ct = default)
         {
-            if (!await IsCurrentUserMemberOfRoomAsync(roomId))
+            string? userId = _currentUser.UserId;
+            if (!await IsCurrentUserMemberOfRoomAsync(roomId, ct))
                 return ApiResponse.Fail(ExpenseMessages.MemberNotFound);
 
             DateTime currentExpenseMonth;
             if (string.IsNullOrEmpty(monthReq))
             {
-                currentExpenseMonth = await _expenseRepo.GetLatestExpenseDateAsync(roomId) ?? DateTimeProvider.NowIST;
+                currentExpenseMonth = await _expenseRepo.GetLatestExpenseDateAsync(roomId, ct) ?? DateTimeProvider.NowIST;
             }
             else if (!DateTimeParser.ParseMonthYear(monthReq, out currentExpenseMonth))
             {
                 return ApiResponse.Fail(ExpenseMessages.InvalidMonthFormat);
             }
 
-            var expenses = await _expenseRepo.GetMonthlyExpenses(roomId, currentExpenseMonth);
-            var settlements = await _settlementRepo.GetMonthlySettlements(roomId, currentExpenseMonth);
-            var allMembers = await _memberRepo.GetMembersByRoomId(roomId, _currentUser.UserId);
-            var isSettled = await _settlementRepo.IsMonthSettledForRoomAsync(roomId, currentExpenseMonth);
+            if (_cacheService.TryGetRoomLedger(roomId, userId!, currentExpenseMonth, out var cachedLedger) && cachedLedger != null)
+            {
+                return ApiResponse<RoomExpenseResponse>.SuccessRes(
+                    PaginateLedger(cachedLedger, page, pageSize),
+                    ExpenseMessages.SuccessFetch);
+            }
+
+            long epoch = _cacheService.GetRoomLedgerEpoch(roomId, userId!, currentExpenseMonth);
+
+            var expenses = await _expenseRepo.GetMonthlyExpenses(roomId, currentExpenseMonth, ct);
+            var settlements = await _settlementRepo.GetMonthlySettlements(roomId, currentExpenseMonth, ct);
+            var allMembers = await _memberRepo.GetMembersByRoomId(roomId, userId, ct);
+            var isSettled = await _settlementRepo.IsMonthSettledForRoomAsync(roomId, currentExpenseMonth, ct);
 
             var startOfMonth = new DateTime(currentExpenseMonth.Year, currentExpenseMonth.Month, 1);
             var endOfMonth = startOfMonth.AddMonths(1);
@@ -232,33 +248,40 @@ namespace Services.Management
                 settlements.Any(s => s.MemberId == m.MemberId || s.PaidToMemberId == m.MemberId)
             ).ToList();
 
+            var mappedExpenses = _mapper.MapToExpenseDetailResponses(expenses, userId!, isSettled);
             var response = new RoomExpenseResponse
             {
                 RoomId = roomId,
-                TotalMontlyExpense = expenses.Sum(e => e.Amount),
+                TotalMonthlyExpense = expenses.Sum(e => e.Amount),
                 SelectedMonth = $"{currentExpenseMonth.Year:D4}-{currentExpenseMonth.Month:D2}",
-                Expenses = _mapper.MapToExpenseDetailResponses(expenses, _currentUser.UserId!, isSettled)
+                TotalCount = mappedExpenses.Count,
+                Expenses = mappedExpenses
             };
 
             response.MembersSummary = _calculatorService.CalculateMemberExpenseSummary(
                 expenses,
                 settlements.ToList(),
                 monthMembers,
-                _currentUser.UserId);
+                userId);
 
-            if (includeRoomInfo && allMembers.Count > 0)
+            if (allMembers.Count > 0)
             {
-                var roomHeader = await _roomRepo.GetRoomHeaderInfoAsync(roomId);
+                var roomHeader = await _roomRepo.GetRoomHeaderInfoAsync(roomId, ct);
                 response.CreatedByUserId = roomHeader?.CreatedByUserId;
                 response.RoomName = roomHeader?.Name ?? string.Empty;
-                response.AvailableMonths = (await _expenseRepo.GetExpenseMonths(roomId)).ToList();
+                response.AvailableMonths = (await _expenseRepo.GetExpenseMonths(roomId, ct)).ToList();
             }
 
-            return ApiResponse<RoomExpenseResponse>.SuccessRes(response, ExpenseMessages.SuccessFetch);
+            _cacheService.SetRoomLedger(roomId, userId!, currentExpenseMonth, response, epoch);
+
+            return ApiResponse<RoomExpenseResponse>.SuccessRes(
+                PaginateLedger(response, page, pageSize),
+                ExpenseMessages.SuccessFetch);
         }
-        public async Task<ApiResponse> GetMonthlyExpensesTrend(int roomId, string month)
+
+        public async Task<ApiResponse> GetMonthlyExpensesTrend(int roomId, string month, CancellationToken ct = default)
         {
-            if (!await IsCurrentUserMemberOfRoomAsync(roomId))
+            if (!await IsCurrentUserMemberOfRoomAsync(roomId, ct))
                 return ApiResponse.Fail(ExpenseMessages.MemberNotFound);
 
             if (!DateTimeParser.ParseMonthYear(month, out var targetMonth))
@@ -274,7 +297,6 @@ namespace Services.Management
             if (memberDtos.Count == 0 && categoryDtos.Count == 0 && topSpendsDtos.Count == 0)
                 return ApiResponse.Fail(ExpenseMessages.NoTrendData);
 
-            // This mapping could also be moved to the IExpenseMapper for strict purity
             var response = new MonthlyExpensesTrendResponse
             {
                 Months = new List<string> { targetMonth.ToString("MMMM yyyy") },
@@ -287,23 +309,23 @@ namespace Services.Management
             return ApiResponse<MonthlyExpensesTrendResponse>.SuccessRes(response, ExpenseMessages.SuccessFetch);
         }
 
-        public async Task<ApiResponse> GetSettlementDetails(int roomId, int memberId, string month)
+        public async Task<ApiResponse> GetSettlementDetails(int roomId, int memberId, string month, CancellationToken ct = default)
         {
             if (!DateTimeParser.ParseMonthYear(month, out var targetMonth))
                 return ApiResponse.Fail(ExpenseMessages.InvalidMonthFormat);
 
-            if (roomId <= 0 || !await _roomRepo.IsValidRoomAsync(roomId))
+            if (roomId <= 0 || !await _roomRepo.IsValidRoomAsync(roomId, ct))
                 return ApiResponse.Fail(ExpenseMessages.InvalidRoomId);
 
-            var allMembers = await _memberRepo.GetMembersByRoomId(roomId, _currentUser.UserId);
+            var allMembers = await _memberRepo.GetMembersByRoomId(roomId, _currentUser.UserId, ct);
             if (allMembers.Count == 0)
                 return ApiResponse.Fail(ExpenseMessages.NoMembersFound);
 
             if (string.IsNullOrEmpty(_currentUser.UserId) || !allMembers.Any(m => m.ApplicationUserId == _currentUser.UserId))
                 return ApiResponse.Fail(ExpenseMessages.MemberNotFound);
 
-            var expenses = await _expenseRepo.GetMonthlyExpenses(roomId, targetMonth);
-            var settlements = await _settlementRepo.GetMonthlySettlements(roomId, targetMonth);
+            var expenses = await _expenseRepo.GetMonthlyExpenses(roomId, targetMonth, ct);
+            var settlements = await _settlementRepo.GetMonthlySettlements(roomId, targetMonth, ct);
 
             if (expenses.Count == 0 && settlements.Count == 0)
                 return ApiResponse.Fail(ExpenseMessages.NoSettlementData);
@@ -334,7 +356,7 @@ namespace Services.Management
             }, ExpenseMessages.SuccessFetch);
         }
 
-        public async Task<ApiResponse> GetUserExpensesForApi(string month)
+        public async Task<ApiResponse> GetUserExpensesForApi(string month, CancellationToken ct = default)
         {
             var targetMonth = ParseTargetMonth(month);
             var userId = _currentUser.UserId;
@@ -347,50 +369,27 @@ namespace Services.Management
 
             long epoch = _cacheService.GetUserExpensesEpoch(userId, targetMonth);
 
-            var expenses = await _expenseRepo.GetUserExpenses(userId, targetMonth);
+            var expenses = await _expenseRepo.GetUserExpenses(userId, targetMonth, ct);
             if (expenses.Count == 0)
                 return ApiResponse.Fail(ExpenseMessages.ExpenseNotFound);
 
-            var response = _mapper.MapToUserExpenseResponses(expenses, userId);
+            var response = _mapper.MapToUserExpenseResponses(expenses);
 
             _cacheService.SetUserExpenses(userId, targetMonth, response, epoch);
             return ApiResponse<List<UserExpenseResponse>>.SuccessRes(response, ExpenseMessages.SuccessFetch);
         }
 
-        public async Task<ApiResponse> GetHomeExpenseTrends(int roomId)
-        {
-            if (!await IsCurrentUserMemberOfRoomAsync(roomId))
-                return ApiResponse.Fail(ExpenseMessages.MemberNotFound);
-
-            var today = DateTimeProvider.NowIST;
-            var startDate = new DateTime(today.AddMonths(-5).Year, today.AddMonths(-5).Month, 1);
-
-            var expenses = await _expenseRepo.GetHomeExpenseTrends(roomId, startDate);
-
-            var trendData = expenses.GroupBy(e => (e.Date.Year, e.Date.Month))
-                                    .ToDictionary(g => g.Key, g => g.Sum(e => e.Amount));
-
-            var finalTrend = new List<MonthlyHomeTrendVM>(6);
-            for (int i = -5; i <= 0; i++)
-            {
-                var targetDate = today.AddMonths(i);
-                finalTrend.Add(new MonthlyHomeTrendVM
-                {
-                    MonthName = targetDate.ToString("MMM"),
-                    Total = trendData.GetValueOrDefault((targetDate.Year, targetDate.Month), 0m)
-                });
-            }
-
-            return ApiResponse<List<MonthlyHomeTrendVM>>.SuccessRes(finalTrend, ExpenseMessages.SuccessFetch);
-        }
-
-        public async Task<ApiResponse> GetDashboardAnalyticsAsync(int roomId, string range = "6m")
+        public async Task<ApiResponse> GetDashboardAnalyticsAsync(
+            int roomId,
+            string range = "6m",
+            bool summaryOnly = false,
+            CancellationToken ct = default)
         {
             var userId = _currentUser.UserId;
-            if (roomId <= 0 || !await _roomRepo.IsValidRoomAsync(roomId))
+            if (roomId <= 0 || string.IsNullOrEmpty(userId))
                 return ApiResponse.Fail(ExpenseMessages.InvalidRoomId);
 
-            var allMembers = await _memberRepo.GetMembersByRoomId(roomId, userId);
+            var allMembers = await _memberRepo.GetMembersByRoomId(roomId, userId, ct);
             var currentMember = allMembers.FirstOrDefault(m => m.ApplicationUserId == userId);
             if (currentMember == null)
                 return ApiResponse.Fail(ExpenseMessages.MemberNotFound);
@@ -402,24 +401,28 @@ namespace Services.Management
                 _ => ("6m", 6, "Last 6 Months")
             };
 
+            if (_cacheService.TryGetDashboardAnalytics(roomId, userId, normalizedRange, summaryOnly, out var cachedAnalytics) && cachedAnalytics != null)
+            {
+                return ApiResponse<DashboardAnalyticsResponse>.SuccessRes(cachedAnalytics, ExpenseMessages.SuccessFetch);
+            }
+
+            long epoch = _cacheService.GetDashboardAnalyticsEpoch(roomId, userId, normalizedRange, summaryOnly);
+
             var todayIst = DateTimeProvider.NowIST;
             var currentMonthStart = new DateTime(todayIst.Year, todayIst.Month, 1);
             var currentStart = currentMonthStart.AddMonths(-(monthCount - 1));
             var endExclusive = currentMonthStart.AddMonths(1);
             var prevStart = currentStart.AddMonths(-monthCount);
 
-            var allExpenses = await _expenseRepo.GetRoomExpensesInRangeAsync(roomId, prevStart, endExclusive);
-            var currentExpenses = allExpenses.Where(e => e.Date >= currentStart && e.Date < endExclusive).ToList();
-            var previousExpenses = allExpenses.Where(e => e.Date >= prevStart && e.Date < currentStart).ToList();
+            var currentExpenses = (await _expenseRepo.GetRoomExpensesInRangeAsync(roomId, currentStart, endExclusive, ct)).ToList();
+            decimal previousTotal = await _expenseRepo.GetRoomTotalInRangeAsync(roomId, prevStart, currentStart, ct);
 
             decimal totalSpent = currentExpenses.Sum(e => e.Amount);
-            decimal previousTotal = previousExpenses.Sum(e => e.Amount);
             decimal? percentageChange = previousTotal > 0
                 ? Math.Round(((totalSpent - previousTotal) / previousTotal) * 100m, 1)
                 : null;
 
             var trend = BuildTrendPoints(currentExpenses, currentStart, todayIst, monthCount, currentMember.MemberId);
-            var categories = BuildCategoryBreakdown(currentExpenses, totalSpent);
             var members = BuildMemberBreakdown(currentExpenses, allMembers, currentMember.MemberId);
 
             var yourMemberStat = members.FirstOrDefault(m => m.IsCurrentUser);
@@ -429,22 +432,28 @@ namespace Services.Management
             var peakBucket = trend.Where(t => t.Total > 0).OrderByDescending(t => t.Total).FirstOrDefault();
             decimal divisor = monthCount;
 
-            var recentExpenses = currentExpenses
-                .Take(8)
-                .Select(e => new DashboardRecentExpenseVM
-                {
-                    ExpenseId = e.ExpenseId,
-                    Item = e.Item ?? string.Empty,
-                    Category = string.IsNullOrWhiteSpace(e.Category) ? "General" : e.Category!,
-                    IconName = CategoryMapper.GetIconForCategory(e.Category ?? string.Empty),
-                    Amount = e.Amount,
-                    Date = e.Date,
-                    PayerName = e.Member?.Name ?? "Unknown",
-                    SplitType = e.SplitType.ToString()
-                })
-                .ToList();
+            var categories = summaryOnly
+                ? new List<DashboardCategoryVM>()
+                : BuildCategoryBreakdown(currentExpenses, totalSpent);
 
-            var roomName = (await _roomRepo.GetRoomNameAsync(roomId)) ?? string.Empty;
+            var recentExpenses = summaryOnly
+                ? new List<DashboardRecentExpenseVM>()
+                : currentExpenses
+                    .Take(8)
+                    .Select(e => new DashboardRecentExpenseVM
+                    {
+                        ExpenseId = e.ExpenseId,
+                        Item = e.Item ?? string.Empty,
+                        Category = string.IsNullOrWhiteSpace(e.Category) ? "General" : e.Category!,
+                        IconName = CategoryMapper.GetIconForCategory(e.Category ?? string.Empty),
+                        Amount = e.Amount,
+                        Date = e.Date,
+                        PayerName = e.Member?.Name ?? "Unknown",
+                        SplitType = e.SplitType.ToString()
+                    })
+                    .ToList();
+
+            var roomName = (await _roomRepo.GetRoomNameAsync(roomId, ct)) ?? string.Empty;
 
             var response = new DashboardAnalyticsResponse
             {
@@ -464,9 +473,11 @@ namespace Services.Management
                 PeakPeriodAmount = peakBucket?.Total ?? 0m,
                 Trend = trend,
                 Categories = categories,
-                Members = members,
+                Members = summaryOnly ? new List<DashboardMemberVM>() : members,
                 RecentExpenses = recentExpenses
             };
+
+            _cacheService.SetDashboardAnalytics(roomId, userId, normalizedRange, summaryOnly, response, epoch);
 
             return ApiResponse<DashboardAnalyticsResponse>.SuccessRes(response, ExpenseMessages.SuccessFetch);
         }
@@ -647,11 +658,39 @@ namespace Services.Management
             return splits;
         }
 
-        private async Task<bool> IsCurrentUserMemberOfRoomAsync(int roomId)
+        private static RoomExpenseResponse PaginateLedger(RoomExpenseResponse source, int? page, int? pageSize)
+        {
+            if (!page.HasValue && !pageSize.HasValue)
+                return source;
+
+            int resolvedPage = Math.Max(1, page ?? 1);
+            int resolvedSize = Math.Clamp(pageSize ?? 50, 1, 200);
+            int skip = (resolvedPage - 1) * resolvedSize;
+
+            var pagedItems = source.Expenses.Skip(skip).Take(resolvedSize).ToList();
+
+            return new RoomExpenseResponse
+            {
+                RoomId = source.RoomId,
+                RoomName = source.RoomName,
+                AvailableMonths = source.AvailableMonths,
+                SelectedMonth = source.SelectedMonth,
+                TotalMonthlyExpense = source.TotalMonthlyExpense,
+                CreatedByUserId = source.CreatedByUserId,
+                TotalCount = source.Expenses.Count,
+                Page = resolvedPage,
+                PageSize = resolvedSize,
+                HasMore = skip + pagedItems.Count < source.Expenses.Count,
+                MembersSummary = source.MembersSummary,
+                Expenses = pagedItems
+            };
+        }
+
+        private async Task<bool> IsCurrentUserMemberOfRoomAsync(int roomId, CancellationToken ct = default)
         {
             return roomId > 0
                 && !string.IsNullOrEmpty(_currentUser.UserId)
-                && await _memberRepo.GetMemberIdAsync(_currentUser.UserId, roomId) > 0;
+                && await _memberRepo.GetMemberIdAsync(_currentUser.UserId, roomId, ct) > 0;
         }
 
         private DateTime ParseTargetMonth(string? month)
@@ -659,6 +698,289 @@ namespace Services.Management
             if (string.IsNullOrEmpty(month)) return new DateTime(DateTimeProvider.NowIST.Year, DateTimeProvider.NowIST.Month, 1);
             if (!DateTimeParser.ParseMonthYear(month, out var targetMonth)) throw new ArgumentException(ExpenseMessages.InvalidMonthFormat);
             return targetMonth;
+        }
+
+        public async Task<ApiResponse<ExportFileResult>> ExportRoomReportAsync(
+            int roomId,
+            string? month,
+            string format,
+            CancellationToken ct = default)
+        {
+            string? userId = _currentUser.UserId;
+            if (!await IsCurrentUserMemberOfRoomAsync(roomId, ct))
+                return ApiResponse<ExportFileResult>.Fail(null, ExpenseMessages.MemberNotFound);
+
+            string normalizedFormat = (format ?? "csv").Trim().ToLowerInvariant();
+            if (normalizedFormat != "csv" && normalizedFormat != "pdf")
+                return ApiResponse<ExportFileResult>.Fail(null, "Unsupported export format. Use 'pdf' or 'csv'.");
+
+            DateTime targetMonth;
+            if (string.IsNullOrWhiteSpace(month))
+            {
+                targetMonth = await _expenseRepo.GetLatestExpenseDateAsync(roomId, ct) ?? DateTimeProvider.NowIST;
+            }
+            else if (!DateTimeParser.ParseMonthYear(month, out targetMonth))
+            {
+                return ApiResponse<ExportFileResult>.Fail(null, ExpenseMessages.InvalidMonthFormat);
+            }
+
+            string roomName = await _roomRepo.GetRoomNameAsync(roomId, ct) ?? $"Room_{roomId}";
+            var expenses = await _expenseRepo.GetMonthlyExpenses(roomId, targetMonth, ct);
+            var settlements = await _settlementRepo.GetMonthlySettlements(roomId, targetMonth, ct);
+            var allMembers = await _memberRepo.GetMembersByRoomId(roomId, userId, ct);
+
+            var startOfMonth = new DateTime(targetMonth.Year, targetMonth.Month, 1);
+            var endOfMonth = startOfMonth.AddMonths(1);
+
+            var monthMembers = allMembers.Where(m =>
+                (m.JoinedDate.Date < endOfMonth.Date && (m.LeftDate == null || m.LeftDate.Value.Date >= startOfMonth.Date)) ||
+                expenses.Any(e => e.PayerId == m.MemberId || (e.Splits != null && e.Splits.Any(s => s.MemberId == m.MemberId))) ||
+                settlements.Any(s => s.MemberId == m.MemberId || s.PaidToMemberId == m.MemberId)
+            ).ToList();
+
+            var memberSummaries = _calculatorService.CalculateMemberExpenseSummary(
+                expenses,
+                settlements.ToList(),
+                monthMembers,
+                userId);
+
+            var memberNames = allMembers.ToDictionary(m => m.MemberId, m => m.Name ?? "Member");
+            string monthLabel = targetMonth.ToString("yyyy-MMM", CultureInfo.InvariantCulture);
+            string safeRoom = string.Concat(roomName.Select(ch => char.IsLetterOrDigit(ch) ? ch : '_')).Trim('_');
+            if (string.IsNullOrEmpty(safeRoom)) safeRoom = $"Room_{roomId}";
+
+            if (normalizedFormat == "csv")
+            {
+                byte[] csvBytes = BuildRoomCsvReport(roomName, monthLabel, expenses, settlements, memberSummaries, memberNames);
+                return ApiResponse<ExportFileResult>.SuccessRes(new ExportFileResult
+                {
+                    Content = csvBytes,
+                    ContentType = "text/csv; charset=utf-8",
+                    FileName = $"{safeRoom}_{monthLabel}.csv"
+                }, "CSV report generated successfully.");
+            }
+
+            byte[] pdfBytes = BuildRoomPdfReport(roomName, monthLabel, expenses, settlements, memberSummaries, memberNames);
+            return ApiResponse<ExportFileResult>.SuccessRes(new ExportFileResult
+            {
+                Content = pdfBytes,
+                ContentType = "application/pdf",
+                FileName = $"{safeRoom}_{monthLabel}.pdf"
+            }, "PDF report generated successfully.");
+        }
+
+        private static byte[] BuildRoomCsvReport(
+            string roomName,
+            string monthLabel,
+            IReadOnlyList<ExpenseRecordDto> expenses,
+            IReadOnlyList<Settlement> settlements,
+            List<MemberExpenseSummary> memberSummaries,
+            Dictionary<int, string> memberNames)
+        {
+            var sb = new System.Text.StringBuilder();
+            decimal totalSpend = expenses.Sum(e => e.Amount);
+
+            sb.AppendLine($"Room,{EscapeCsv(roomName)}");
+            sb.AppendLine($"Month,{EscapeCsv(monthLabel)}");
+            sb.AppendLine($"Total Spend,{totalSpend.ToString("F2", CultureInfo.InvariantCulture)}");
+            sb.AppendLine();
+
+            sb.AppendLine("Member Balances");
+            sb.AppendLine("Member,Paid,Received,Settled Paid,Net Balance");
+            foreach (var ms in memberSummaries)
+            {
+                sb.AppendLine(string.Join(",",
+                    EscapeCsv(ms.MemberName),
+                    ms.TotalMemberExpense.ToString("F2", CultureInfo.InvariantCulture),
+                    ms.AmountReceived.ToString("F2", CultureInfo.InvariantCulture),
+                    ms.AmountPaid.ToString("F2", CultureInfo.InvariantCulture),
+                    ms.NetBalance.ToString("F2", CultureInfo.InvariantCulture)));
+            }
+
+            sb.AppendLine();
+            sb.AppendLine("Expenses");
+            sb.AppendLine("Date,Item,Category,Paid By,Amount,Split Type");
+            foreach (var exp in expenses.OrderBy(e => e.Date))
+            {
+                sb.AppendLine(string.Join(",",
+                    exp.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    EscapeCsv(exp.Item ?? string.Empty),
+                    EscapeCsv(exp.Category ?? "General"),
+                    EscapeCsv(exp.PayerName ?? "Member"),
+                    exp.Amount.ToString("F2", CultureInfo.InvariantCulture),
+                    ((SplitType)exp.SplitType).ToString()));
+            }
+
+            if (settlements.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("Settlements");
+                sb.AppendLine("Date,From,To,Amount");
+                foreach (var s in settlements.OrderBy(s => s.SettlementDate))
+                {
+                    sb.AppendLine(string.Join(",",
+                        s.SettlementDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                        EscapeCsv(memberNames.GetValueOrDefault(s.MemberId, "Member")),
+                        EscapeCsv(memberNames.GetValueOrDefault(s.PaidToMemberId, "Member")),
+                        s.Amount.ToString("F2", CultureInfo.InvariantCulture)));
+                }
+            }
+
+            return System.Text.Encoding.UTF8.GetPreamble()
+                .Concat(System.Text.Encoding.UTF8.GetBytes(sb.ToString()))
+                .ToArray();
+        }
+
+        private static string EscapeCsv(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+                return string.Empty;
+
+            // Neutralize spreadsheet formula injection when opened in Excel
+            if (value[0] is '=' or '+' or '-' or '@' or '\t' or '\r')
+            {
+                value = "'" + value;
+            }
+
+            return $"\"{value.Replace("\"", "\"\"")}\"";
+        }
+
+        private static byte[] BuildRoomPdfReport(
+            string roomName,
+            string monthLabel,
+            IReadOnlyList<ExpenseRecordDto> expenses,
+            IReadOnlyList<Settlement> settlements,
+            List<MemberExpenseSummary> memberSummaries,
+            Dictionary<int, string> memberNames)
+        {
+            QuestPDF.Settings.License = LicenseType.Community;
+            decimal totalSpend = expenses.Sum(e => e.Amount);
+
+            using var ms = new System.IO.MemoryStream();
+            Document.Create(container =>
+            {
+                container.Page(page =>
+                {
+                    page.Margin(36);
+                    page.DefaultTextStyle(x => x.FontSize(10));
+
+                    page.Header().Column(col =>
+                    {
+                        col.Item().Text($"{roomName} — Expense Report ({monthLabel})").FontSize(16).Bold();
+                        col.Item().Text($"Total Group Spend: INR {totalSpend:N2}  |  Transactions: {expenses.Count}").FontSize(10).FontColor(Colors.Grey.Darken1);
+                    });
+
+                    page.Content().PaddingVertical(12).Column(col =>
+                    {
+                        col.Spacing(14);
+
+                        col.Item().Text("Member Balances").FontSize(12).Bold();
+                        col.Item().Table(table =>
+                        {
+                            table.ColumnsDefinition(columns =>
+                            {
+                                columns.RelativeColumn(2);
+                                columns.RelativeColumn(1);
+                                columns.RelativeColumn(1);
+                                columns.RelativeColumn(1);
+                            });
+
+                            table.Header(h =>
+                            {
+                                h.Cell().Element(CellStyle).Text("Member").Bold();
+                                h.Cell().Element(CellStyle).Text("Paid").Bold();
+                                h.Cell().Element(CellStyle).Text("Settled Net").Bold();
+                                h.Cell().Element(CellStyle).Text("Balance").Bold();
+                            });
+
+                            foreach (var m in memberSummaries)
+                            {
+                                table.Cell().Element(CellStyle).Text(m.MemberName);
+                                table.Cell().Element(CellStyle).Text($"{m.TotalMemberExpense:N2}");
+                                table.Cell().Element(CellStyle).Text($"{m.AmountPaid - m.AmountReceived:N2}");
+                                table.Cell().Element(CellStyle).Text($"{m.NetBalance:N2}");
+                            }
+                        });
+
+                        col.Item().Text("Expenses").FontSize(12).Bold();
+                        if (expenses.Count == 0)
+                        {
+                            col.Item().Text("No expenses recorded for this month.").FontColor(Colors.Grey.Darken1);
+                        }
+                        else
+                        {
+                            col.Item().Table(table =>
+                            {
+                                table.ColumnsDefinition(columns =>
+                                {
+                                    columns.ConstantColumn(75);
+                                    columns.RelativeColumn(2);
+                                    columns.RelativeColumn(1);
+                                    columns.RelativeColumn(1);
+                                    columns.ConstantColumn(75);
+                                });
+
+                                table.Header(h =>
+                                {
+                                    h.Cell().Element(CellStyle).Text("Date").Bold();
+                                    h.Cell().Element(CellStyle).Text("Item").Bold();
+                                    h.Cell().Element(CellStyle).Text("Category").Bold();
+                                    h.Cell().Element(CellStyle).Text("Paid By").Bold();
+                                    h.Cell().Element(CellStyle).Text("Amount").Bold();
+                                });
+
+                                foreach (var exp in expenses.OrderBy(e => e.Date))
+                                {
+                                    table.Cell().Element(CellStyle).Text(exp.Date.ToString("dd MMM yy", CultureInfo.InvariantCulture));
+                                    table.Cell().Element(CellStyle).Text(exp.Item ?? string.Empty);
+                                    table.Cell().Element(CellStyle).Text(exp.Category ?? "General");
+                                    table.Cell().Element(CellStyle).Text(exp.PayerName ?? "Member");
+                                    table.Cell().Element(CellStyle).Text($"{exp.Amount:N2}");
+                                }
+                            });
+                        }
+
+                        if (settlements.Count > 0)
+                        {
+                            col.Item().Text("Settlements").FontSize(12).Bold();
+                            col.Item().Table(table =>
+                            {
+                                table.ColumnsDefinition(columns =>
+                                {
+                                    columns.ConstantColumn(80);
+                                    columns.RelativeColumn(1);
+                                    columns.RelativeColumn(1);
+                                    columns.ConstantColumn(80);
+                                });
+
+                                table.Header(h =>
+                                {
+                                    h.Cell().Element(CellStyle).Text("Date").Bold();
+                                    h.Cell().Element(CellStyle).Text("From").Bold();
+                                    h.Cell().Element(CellStyle).Text("To").Bold();
+                                    h.Cell().Element(CellStyle).Text("Amount").Bold();
+                                });
+
+                                foreach (var s in settlements.OrderBy(s => s.SettlementDate))
+                                {
+                                    table.Cell().Element(CellStyle).Text(s.SettlementDate.ToString("dd MMM yy", CultureInfo.InvariantCulture));
+                                    table.Cell().Element(CellStyle).Text(memberNames.GetValueOrDefault(s.MemberId, "Member"));
+                                    table.Cell().Element(CellStyle).Text(memberNames.GetValueOrDefault(s.PaidToMemberId, "Member"));
+                                    table.Cell().Element(CellStyle).Text($"{s.Amount:N2}");
+                                }
+                            });
+                        }
+                    });
+
+                    page.Footer().AlignCenter().Text($"Generated on {DateTimeProvider.NowIST:dd MMM yyyy HH:mm} IST").FontSize(9).FontColor(Colors.Grey.Darken1);
+                });
+            })
+            .GeneratePdf(ms);
+
+            return ms.ToArray();
+
+            static QuestPDF.Infrastructure.IContainer CellStyle(QuestPDF.Infrastructure.IContainer container)
+                => container.Padding(5).Border(1).BorderColor(Colors.Grey.Lighten2);
         }
     }
 }

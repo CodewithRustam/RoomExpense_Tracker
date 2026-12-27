@@ -29,5 +29,40 @@ namespace Infrastructure.Repositories
                     .ThenInclude(r => r.Members)
                 .FirstOrDefaultAsync(i => i.Token == token);
         }
+
+        public async Task<IReadOnlyList<RoomInvitation>> GetPendingInvitationsForEmailAsync(
+            string normalizedEmail,
+            DateTime nowIst,
+            CancellationToken ct = default)
+        {
+            return await _context.RoomInvitations
+                .AsNoTracking()
+                .Include(i => i.Room)
+                    .ThenInclude(r => r.CreatedByUser)
+                .Where(i => i.InvitedEmail == normalizedEmail
+                            && i.Status == InvitationStatus.Pending
+                            && i.ExpiresAt >= nowIst)
+                .OrderByDescending(i => i.CreatedDate)
+                .ToListAsync(ct);
+        }
+
+        public async Task<IReadOnlyList<RoomInvitation>> GetInvitationsByRoomIdAsync(int roomId, CancellationToken ct = default)
+        {
+            return await _context.RoomInvitations
+                .AsNoTracking()
+                .Include(i => i.Room)
+                    .ThenInclude(r => r.CreatedByUser)
+                .Where(i => i.RoomId == roomId)
+                .OrderByDescending(i => i.CreatedDate)
+                .ToListAsync(ct);
+        }
+
+        public async Task<RoomInvitation?> GetTrackedByIdWithRoomAndMembersAsync(int invitationId, CancellationToken ct = default)
+        {
+            return await _context.RoomInvitations
+                .Include(i => i.Room)
+                    .ThenInclude(r => r.Members)
+                .FirstOrDefaultAsync(i => i.Id == invitationId, ct);
+        }
     }
 }

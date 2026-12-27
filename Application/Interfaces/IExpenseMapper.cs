@@ -6,6 +6,6 @@
 
         List<ExpenseDetailResponse> MapToExpenseDetailResponses(IEnumerable<ExpenseRecordDto> expenses, string currentUserId, bool isMonthSettled);
 
-        List<UserExpenseResponse> MapToUserExpenseResponses(IEnumerable<UserExpenseDto> expenses, string userId);
+        List<UserExpenseResponse> MapToUserExpenseResponses(IEnumerable<UserExpenseDto> expenses);
     }
 }

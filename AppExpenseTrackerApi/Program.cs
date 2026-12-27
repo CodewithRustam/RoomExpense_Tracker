@@ -71,15 +71,73 @@ namespace AppExpenseTrackerApi
                 builder.Services.AddHttpContextAccessor();
                 builder.Services.AddEndpointsApiExplorer();
 
+                builder.Services.Configure<Microsoft.AspNetCore.Builder.ForwardedHeadersOptions>(options =>
+                {
+                    options.ForwardedHeaders =
+                        Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor |
+                        Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedProto;
+                    options.KnownNetworks.Clear();
+                    options.KnownProxies.Clear();
+                });
+
+                builder.Services.AddResponseCompression(options =>
+                {
+                    options.EnableForHttps = true;
+                    options.Providers.Add<Microsoft.AspNetCore.ResponseCompression.BrotliCompressionProvider>();
+                    options.Providers.Add<Microsoft.AspNetCore.ResponseCompression.GzipCompressionProvider>();
+                    options.MimeTypes = Microsoft.AspNetCore.ResponseCompression.ResponseCompressionDefaults.MimeTypes
+                        .Concat(new[] { "application/json" });
+                });
+                builder.Services.Configure<Microsoft.AspNetCore.ResponseCompression.BrotliCompressionProviderOptions>(options =>
+                {
+                    options.Level = System.IO.Compression.CompressionLevel.Fastest;
+                });
+                builder.Services.Configure<Microsoft.AspNetCore.ResponseCompression.GzipCompressionProviderOptions>(options =>
+                {
+                    options.Level = System.IO.Compression.CompressionLevel.Fastest;
+                });
+
+                builder.Services.AddRateLimiter(options =>
+                {
+                    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+                    options.OnRejected = async (context, token) =>
+                    {
+                        context.HttpContext.Response.ContentType = "application/json";
+                        await context.HttpContext.Response.WriteAsJsonAsync(
+                            Services.ViewModels.ApiViewModels.ApiResponse.Fail("Too many requests. Please slow down."),
+                            cancellationToken: token);
+                    };
+                    options.GlobalLimiter = System.Threading.RateLimiting.PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
+                    {
+                        var userId = httpContext.User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+                                     ?? httpContext.User?.FindFirst("uid")?.Value;
+                        var partitionKey = !string.IsNullOrEmpty(userId)
+                            ? $"user:{userId}"
+                            : $"ip:{httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown"}";
+
+                        return System.Threading.RateLimiting.RateLimitPartition.GetFixedWindowLimiter(
+                            partitionKey: partitionKey,
+                            factory: _ => new System.Threading.RateLimiting.FixedWindowRateLimiterOptions
+                            {
+                                PermitLimit = 120,
+                                Window = TimeSpan.FromMinutes(1),
+                                QueueLimit = 0,
+                                AutoReplenishment = true
+                            });
+                    });
+                });
+
                 #region Database, Caching & Identity
 
-                builder.Services.AddDbContext<AppDbContext>(options =>
+                builder.Services.AddSingleton<Infrastructure.Data.AuditingSaveChangesInterceptor>();
+                builder.Services.AddDbContextPool<AppDbContext>((sp, options) =>
                 {
                     options.UseSqlServer(connectionString, sqlOptions =>
                     {
                         sqlOptions.UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery);
                     });
-                });
+                    options.AddInterceptors(sp.GetRequiredService<Infrastructure.Data.AuditingSaveChangesInterceptor>());
+                }, poolSize: 128);
 
                 builder.Services.AddDataProtection()
                     .PersistKeysToDbContext<AppDbContext>()
@@ -112,6 +170,7 @@ namespace AppExpenseTrackerApi
                 builder.Services.AddScoped<IExpenseSummaryReportRepository, ExpenseSummaryReportRepository>();
                 builder.Services.AddScoped<IPasswordResetLinkRepository, PasswordResetLinkRepository>();
                 builder.Services.AddScoped<INotificationRepository, NotificationRepository>();
+                builder.Services.AddScoped<IRefreshTokenRepository, RefreshTokenRepository>();
 
                 // 2. Mappers & Math Services (Singletons - Highly Performant)
                 builder.Services.AddSingleton<IRoomMapper, RoomMapper>();
@@ -136,12 +195,15 @@ namespace AppExpenseTrackerApi
                 builder.Services.AddScoped<IMemberServices, MemberService>();
                 builder.Services.AddScoped<ISettlementServices, SettlementService>();
                 builder.Services.AddScoped<ITokenService, TokenService>();
-                builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
+                builder.Services.AddScoped<IAccountService, AccountService>();
+                builder.Services.AddSingleton<ICurrentUserService, CurrentUserService>();
                 builder.Services.AddScoped<IPasswordResetLinkService, PasswordResetLinkService>();
                 builder.Services.AddScoped<INotificationServices, NotificationNewService>();
                 builder.Services.AddScoped<NotificationService>();
 
-                // 6. Background/Notification Dispatchers (Scoped)
+                // 6. Background/Notification Dispatchers (Scoped) + Bounded Background Queue (Singleton)
+                builder.Services.AddSingleton<Services.Interfaces.IBackgroundWorkQueue>(_ => new Services.BackgroundJobs.BackgroundWorkQueue(1000));
+                builder.Services.AddHostedService<Services.BackgroundJobs.QueuedHostedService>();
                 builder.Services.AddScoped<IExpenseNotificationService, ExpenseNotificationService>();
                 builder.Services.AddScoped<ISettlementNotificationService, SettlementNotificationService>();
                 builder.Services.AddScoped<IExpenseReportJob, ExpenseReportJob>();
@@ -285,22 +347,74 @@ namespace AppExpenseTrackerApi
                         )
                         BEGIN
                             ALTER TABLE [Expenses] ADD CONSTRAINT [PK_Expenses] PRIMARY KEY CLUSTERED ([ExpenseId]);
+                        END
+
+                        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Expenses_RoomId_IsDeleted_Date' AND object_id = OBJECT_ID('[Expenses]'))
+                        BEGIN
+                            CREATE INDEX [IX_Expenses_RoomId_IsDeleted_Date] ON [Expenses] ([RoomId], [IsDeleted], [Date]);
+                        END
+
+                        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Expenses_MemberId_Date' AND object_id = OBJECT_ID('[Expenses]'))
+                        BEGIN
+                            CREATE INDEX [IX_Expenses_MemberId_Date] ON [Expenses] ([MemberId], [Date]);
+                        END
+
+                        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Members_ApplicationUserId_IsDeleted' AND object_id = OBJECT_ID('[Members]'))
+                        BEGIN
+                            CREATE INDEX [IX_Members_ApplicationUserId_IsDeleted] ON [Members] ([ApplicationUserId], [IsDeleted]);
+                        END
+
+                        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Members_RoomId_IsDeleted' AND object_id = OBJECT_ID('[Members]'))
+                        BEGIN
+                            CREATE INDEX [IX_Members_RoomId_IsDeleted] ON [Members] ([RoomId], [IsDeleted]);
+                        END
+
+                        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Settlements_RoomId_SettlementForDate' AND object_id = OBJECT_ID('[Settlements]'))
+                        BEGIN
+                            CREATE INDEX [IX_Settlements_RoomId_SettlementForDate] ON [Settlements] ([RoomId], [SettlementForDate]);
+                        END
+
+                        IF OBJECT_ID('[RefreshTokens]', 'U') IS NULL
+                        BEGIN
+                            CREATE TABLE [RefreshTokens] (
+                                [Id] INT IDENTITY(1,1) NOT NULL CONSTRAINT [PK_RefreshTokens] PRIMARY KEY CLUSTERED,
+                                [UserId] NVARCHAR(450) NOT NULL,
+                                [TokenHash] NVARCHAR(128) NOT NULL,
+                                [DeviceFingerprintHash] NVARCHAR(128) NULL,
+                                [CreatedAt] DATETIME2 NOT NULL,
+                                [ExpiresAt] DATETIME2 NOT NULL,
+                                [RevokedAt] DATETIME2 NULL,
+                                CONSTRAINT [FK_RefreshTokens_AspNetUsers_UserId] FOREIGN KEY ([UserId]) REFERENCES [AspNetUsers]([Id]) ON DELETE CASCADE
+                            );
+                            CREATE UNIQUE INDEX [IX_RefreshTokens_TokenHash] ON [RefreshTokens] ([TokenHash]);
+                            CREATE INDEX [IX_RefreshTokens_UserId_RevokedAt] ON [RefreshTokens] ([UserId], [RevokedAt]);
                         END";
                     sqlCmd.ExecuteNonQuery();
                 }
                 catch (Exception pkEx)
                 {
-                    Log.Warning(pkEx, "Primary Key check for Expenses table skipped or completed with notice.");
+                    Log.Warning(pkEx, "Startup schema/index check skipped or completed with notice.");
                 }
 
                 var app = builder.Build();
 
                 #region Middleware Pipeline
 
+                app.UseForwardedHeaders();
+
                 app.UseSerilogRequestLogging(options =>
                 {
                     options.GetLevel = (httpContext, elapsed, ex) =>
-                        httpContext.Request.Method == "OPTIONS" ? LogEventLevel.Verbose : LogEventLevel.Information;
+                    {
+                        if (ex != null || httpContext.Response.StatusCode >= 500)
+                            return LogEventLevel.Error;
+                        if (httpContext.Response.StatusCode >= 400)
+                            return LogEventLevel.Warning;
+                        if (httpContext.Request.Method == "OPTIONS" ||
+                            (HttpMethods.IsGet(httpContext.Request.Method) && elapsed < 500))
+                            return LogEventLevel.Verbose;
+                        return LogEventLevel.Information;
+                    };
 
                     options.EnrichDiagnosticContext = (diagnosticContext, httpContext) =>
                     {
@@ -357,6 +471,7 @@ namespace AppExpenseTrackerApi
                 );
 
                 app.UseHttpsRedirection();
+                app.UseResponseCompression();
                 app.UseDefaultFiles();
                 app.UseStaticFiles();
                 app.UseRouting();
@@ -364,6 +479,7 @@ namespace AppExpenseTrackerApi
 
                 app.UseAuthentication();
                 app.UseMiddleware<DeviceBindingMiddleware>();
+                app.UseRateLimiter();
                 app.UseAuthorization();
                 app.UseMiddleware<LogEnrichmentMiddleware>();
                 app.MapControllers();

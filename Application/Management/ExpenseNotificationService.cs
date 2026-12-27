@@ -1,43 +1,43 @@
-using Infrastructure;
-
 namespace Services.Management
 {
     public class ExpenseNotificationService : IExpenseNotificationService
     {
-        private readonly IServiceScopeFactory _scopeFactory;
+        private readonly IBackgroundWorkQueue _workQueue;
         private readonly ILogger<ExpenseNotificationService> _logger;
 
-        public ExpenseNotificationService(IServiceScopeFactory scopeFactory, ILogger<ExpenseNotificationService> logger)
+        public ExpenseNotificationService(IBackgroundWorkQueue workQueue, ILogger<ExpenseNotificationService> logger)
         {
-            _scopeFactory = scopeFactory;
+            _workQueue = workQueue;
             _logger = logger;
         }
 
         public void FireAndForgetExpenseNotification(Expense expense, string userId, string userName, bool isUpdate = false)
         {
-            _ = Task.Run(async () =>
+            int expenseId = expense.ExpenseId;
+            int roomId = expense.RoomId;
+            string? item = expense.Item;
+            decimal amount = expense.Amount;
+
+            _workQueue.Enqueue(async (sp, ct) =>
             {
                 try
                 {
-                    using var scope = _scopeFactory.CreateScope();
-                    var config = scope.ServiceProvider.GetRequiredService<IConfiguration>();
-
                     if (!Convert.ToBoolean(Environment.GetEnvironmentVariable("EnableNotifications") ?? "false")) return;
 
-                    var notifService = scope.ServiceProvider.GetRequiredService<NotificationService>();
-                    var memberRepo = scope.ServiceProvider.GetRequiredService<IMemberRepository>();
-                    var roomRepo = scope.ServiceProvider.GetRequiredService<IRoomRepository>();
-                    var uow = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+                    var notifService = sp.GetRequiredService<NotificationService>();
+                    var memberRepo = sp.GetRequiredService<IMemberRepository>();
+                    var roomRepo = sp.GetRequiredService<IRoomRepository>();
+                    var uow = sp.GetRequiredService<IUnitOfWork>();
 
-                    var tokens = await memberRepo.GetDeviceTokensAsync(expense.RoomId, userId);
+                    var tokens = await memberRepo.GetDeviceTokensAsync(roomId, userId);
                     if (tokens == null || !tokens.Any()) return;
 
-                    var roomName = await roomRepo.GetRoomNameAsync(expense.RoomId);
+                    var roomName = await roomRepo.GetRoomNameAsync(roomId, ct);
 
                     var result = await notifService.SendExpenseNotificationAsync(
-                        tokens.Select(t => t!).ToList(), expense.Item, expense.Amount, userName, roomName, expense.RoomId, isUpdate);
+                        tokens.Select(t => t!).ToList(), item, amount, userName, roomName, roomId, isUpdate);
 
-                    var members = await memberRepo.GetAllAsync(m => m.RoomId == expense.RoomId && m.ApplicationUserId != userId);
+                    var members = await memberRepo.GetAllAsync(m => m.RoomId == roomId && m.ApplicationUserId != userId);
                     if (members == null || !members.Any()) return;
 
                     var notifications = members.Select(m => new PushNotification
@@ -54,7 +54,7 @@ namespace Services.Management
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogError(ex, "Background notification failed for expense {Id}", expense.ExpenseId);
+                    _logger.LogError(ex, "Background notification failed for expense {Id}", expenseId);
                 }
             });
         }

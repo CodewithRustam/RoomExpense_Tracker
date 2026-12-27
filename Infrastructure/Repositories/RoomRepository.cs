@@ -24,7 +24,7 @@
         /// <summary>
         /// Retrieves lightweight projected room summaries using SQL aggregates instead of loading full expense histories.
         /// </summary>
-        public async Task<IReadOnlyList<RoomSummaryDto>> GetRoomSummariesForUserAsync(string? userId)
+        public async Task<IReadOnlyList<RoomSummaryDto>> GetRoomSummariesForUserAsync(string? userId, CancellationToken ct = default)
         {
             if (string.IsNullOrEmpty(userId))
                 return Array.Empty<RoomSummaryDto>();
@@ -46,7 +46,7 @@
                     LatestExpenseDate = r.Expenses
                         .Max(e => (DateTime?)e.Date)
                 })
-                .ToListAsync();
+                .ToListAsync(ct);
 
             if (rooms.Count == 0)
                 return Array.Empty<RoomSummaryDto>();
@@ -69,7 +69,7 @@
                         g.Key.Month,
                         Total = g.Sum(e => e.Amount)
                     })
-                    .ToListAsync();
+                    .ToListAsync(ct);
 
                 foreach (var row in groupedSums)
                 {
@@ -104,39 +104,24 @@
         }
 
         /// <summary>
-        /// Gets room details including member data and related expense mappings.
-        /// </summary>
-        public async Task<Room?> GetRoomDetails(int roomId, string? userId)
-        {
-            if (string.IsNullOrEmpty(userId)) return null;
-
-            return await _context.Rooms
-                .AsNoTracking()
-                .Include(r => r.Members)
-                .Include(r => r.Expenses)
-                    .ThenInclude(e => e.Member)
-                .FirstOrDefaultAsync(r => r.RoomId == roomId && r.Members.Any(m => m.ApplicationUserId == userId));
-        }
-
-        /// <summary>
         /// Asynchronously fetches only the room's name projection.
         /// </summary>
-        public async Task<string?> GetRoomNameAsync(int roomId)
+        public async Task<string?> GetRoomNameAsync(int roomId, CancellationToken ct = default)
         {
             return await _context.Rooms
                 .AsNoTracking()
                 .Where(x => x.RoomId == roomId)
                 .Select(x => x.Name)
-                .FirstOrDefaultAsync();
+                .FirstOrDefaultAsync(ct);
         }
 
-        public async Task<(string? Name, string? CreatedByUserId)?> GetRoomHeaderInfoAsync(int roomId)
+        public async Task<(string? Name, string? CreatedByUserId)?> GetRoomHeaderInfoAsync(int roomId, CancellationToken ct = default)
         {
             var info = await _context.Rooms
                 .AsNoTracking()
                 .Where(r => r.RoomId == roomId)
                 .Select(r => new { r.Name, r.CreatedByUserId })
-                .FirstOrDefaultAsync();
+                .FirstOrDefaultAsync(ct);
 
             return info == null ? null : (info.Name, info.CreatedByUserId);
         }
@@ -144,17 +129,18 @@
         /// <summary>
         /// Leverages the base repository's AnyAsync logic to validate room existence.
         /// </summary>
-        public Task<bool> IsValidRoomAsync(int roomId)
+        public Task<bool> IsValidRoomAsync(int roomId, CancellationToken ct = default)
         {
-            return AnyAsync(x => x.RoomId == roomId);
+            return _context.Rooms.AsNoTracking().AnyAsync(x => x.RoomId == roomId, ct);
         }
 
-        public Task<bool> UserHasRoomWithNameAsync(string roomName, string userId)
+        public Task<bool> UserHasRoomWithNameAsync(string roomName, string userId, int? excludeRoomId = null)
         {
             string normalizedName = roomName.ToLower();
             return _context.Rooms
                 .AsNoTracking()
-                .AnyAsync(r => r.Name != null
+                .AnyAsync(r => (!excludeRoomId.HasValue || r.RoomId != excludeRoomId.Value)
+                               && r.Name != null
                                && r.Name.ToLower() == normalizedName
                                && r.Members.Any(m => m.ApplicationUserId == userId));
         }

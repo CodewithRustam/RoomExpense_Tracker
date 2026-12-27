@@ -30,8 +30,11 @@ namespace Services.Management
             // Bind token to the client's device fingerprint if provided
             if (!string.IsNullOrWhiteSpace(deviceFingerprint))
             {
-                string dfpHash = ComputeFingerprintHash(deviceFingerprint);
-                claims.Add(new Claim("dfp", dfpHash));
+                string? dfpHash = ComputeFingerprintHash(deviceFingerprint);
+                if (!string.IsNullOrEmpty(dfpHash))
+                {
+                    claims.Add(new Claim("dfp", dfpHash));
+                }
             }
 
             var tokenDescriptor = new SecurityTokenDescriptor
@@ -57,7 +60,10 @@ namespace Services.Management
             if (string.IsNullOrWhiteSpace(providedFingerprint))
                 return false;
 
-            string computedHash = ComputeFingerprintHash(providedFingerprint);
+            string? computedHash = ComputeFingerprintHash(providedFingerprint);
+            if (string.IsNullOrEmpty(computedHash))
+                return false;
+
             return CryptographicOperations.FixedTimeEquals(
                 Encoding.UTF8.GetBytes(expectedHash),
                 Encoding.UTF8.GetBytes(computedHash)
@@ -94,8 +100,26 @@ namespace Services.Management
             return Convert.ToBase64String(combined);
         }
 
-        private string ComputeFingerprintHash(string deviceFingerprint)
+        public string GenerateRefreshToken()
         {
+            byte[] randomBytes = RandomNumberGenerator.GetBytes(64);
+            return Convert.ToBase64String(randomBytes)
+                .Replace('+', '-')
+                .Replace('/', '_')
+                .TrimEnd('=');
+        }
+
+        public string HashRefreshToken(string refreshToken)
+        {
+            byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(refreshToken));
+            return Convert.ToHexString(hash).ToLowerInvariant();
+        }
+
+        public string? ComputeFingerprintHash(string? deviceFingerprint)
+        {
+            if (string.IsNullOrWhiteSpace(deviceFingerprint))
+                return null;
+
             var hmacKey = GetJwtKeyBytes();
             using var hmac = new HMACSHA256(hmacKey);
             byte[] hash = hmac.ComputeHash(Encoding.UTF8.GetBytes(deviceFingerprint.Trim()));

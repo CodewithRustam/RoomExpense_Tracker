@@ -19,7 +19,7 @@
         /// Highly optimized projection query. Uses .Select() to pull ONLY the ID integer 
         /// from the database instead of allocating a whole Member entity into memory.
         /// </summary>
-        public async Task<int> GetMemberIdAsync(string? userId, int roomId)
+        public async Task<int> GetMemberIdAsync(string? userId, int roomId, CancellationToken ct = default)
         {
             if (string.IsNullOrEmpty(userId)) return 0;
 
@@ -27,20 +27,20 @@
                 .AsNoTracking()
                 .Where(m => m.ApplicationUserId == userId && m.RoomId == roomId)
                 .Select(m => m.MemberId)
-                .FirstOrDefaultAsync();
+                .FirstOrDefaultAsync(ct);
         }
 
         /// <summary>
         /// Returns a structured, unmodifiable collection with prioritized sorting.
         /// </summary>
-        public async Task<IReadOnlyList<Member>> GetMembersByRoomId(int roomId, string? userId)
+        public async Task<IReadOnlyList<Member>> GetMembersByRoomId(int roomId, string? userId, CancellationToken ct = default)
         {
             return await _context.Members
                 .AsNoTracking()
                 .Where(m => m.RoomId == roomId)
                 .OrderByDescending(m => m.ApplicationUserId == userId)
                 .ThenBy(m => m.Name)
-                .ToListAsync();
+                .ToListAsync(ct);
         }
 
         public async Task<Member?> GetRecipientMemberDetails(int roomId, string paidToMemberName)
@@ -53,6 +53,26 @@
             if (string.IsNullOrEmpty(userId)) return null;
 
             return await FirstOrDefaultAsync(m => m.Name == memberName && m.RoomId == roomId && m.ApplicationUserId == userId);
+        }
+
+        public async Task<Member?> GetActiveMemberByUserIdAsync(int roomId, string? userId, CancellationToken ct = default)
+        {
+            if (string.IsNullOrEmpty(userId)) return null;
+
+            return await _context.Members
+                .AsNoTracking()
+                .FirstOrDefaultAsync(
+                    m => m.RoomId == roomId && m.ApplicationUserId == userId && !m.IsPending && m.LeftDate == null,
+                    ct);
+        }
+
+        public async Task<IReadOnlyList<Member>> GetTrackedMembersByUserIdAsync(string userId, CancellationToken ct = default)
+        {
+            if (string.IsNullOrEmpty(userId)) return Array.Empty<Member>();
+
+            return await _context.Members
+                .Where(m => m.ApplicationUserId == userId)
+                .ToListAsync(ct);
         }
 
         /// <summary>

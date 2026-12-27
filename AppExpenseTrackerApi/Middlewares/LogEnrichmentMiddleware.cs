@@ -49,6 +49,27 @@ namespace AppExpenseTrackerApi.Middlewares
                 requestData = MaskSensitiveData(requestData);
             }
 
+            // Skip MemoryStream response buffering on GET requests to avoid large heap allocations under load
+            if (HttpMethods.IsGet(context.Request.Method))
+            {
+                try
+                {
+                    await _next(context);
+                }
+                finally
+                {
+                    sw.Stop();
+                    diagnosticContext.Set("UserId", userId);
+                    diagnosticContext.Set("RequestUrl", pathValue);
+                    diagnosticContext.Set("RequestData", Truncate(requestData));
+                    diagnosticContext.Set("ResponseData", string.Empty);
+                    diagnosticContext.Set("StatusCode", context.Response.StatusCode);
+                    diagnosticContext.Set("TimeTakenMs", sw.Elapsed.TotalMilliseconds);
+                    diagnosticContext.Set("RoomId", int.TryParse(roomIdStr, out int roomIdInt) ? roomIdInt : null);
+                }
+                return;
+            }
+
             var originalBodyStream = context.Response.Body;
             using var responseBodyMemoryStream = new MemoryStream();
             context.Response.Body = responseBodyMemoryStream;

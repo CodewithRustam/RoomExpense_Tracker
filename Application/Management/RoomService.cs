@@ -47,7 +47,7 @@ namespace Services.Management
             _emailTemplateService = emailTemplateService;
         }
 
-        public async Task<List<RoomResponse>> GetRoomsForCurrentUser()
+        public async Task<List<RoomResponse>> GetRoomsForCurrentUser(CancellationToken ct = default)
         {
             string? userId = _currentUser.UserId;
             if (string.IsNullOrEmpty(userId))
@@ -57,7 +57,7 @@ namespace Services.Management
                 return cachedRooms!.ToList();
 
             long epoch = _cacheService.GetRoomsEpoch(userId);
-            var roomSummaries = await _roomRepository.GetRoomSummariesForUserAsync(userId);
+            var roomSummaries = await _roomRepository.GetRoomSummariesForUserAsync(userId, ct);
             var roomResponses = _mapper.MapToRoomResponses(roomSummaries).ToList();
 
             _cacheService.SetRooms(userId, roomResponses, epoch);
@@ -67,12 +67,6 @@ namespace Services.Management
         public async Task<bool> IsValidRoomAsync(int roomId)
         {
             return await _roomRepository.IsValidRoomAsync(roomId);
-        }
-
-        public async Task<RoomDetailsViewModel?> GetRoomDetails(int roomId, string? month, bool isFromSettled)
-        {
-            var room = await _roomRepository.GetRoomDetails(roomId, _currentUser.UserId);
-            return _mapper.MapToRoomDetailsViewModel(room, month, isFromSettled);
         }
 
         public async Task<ApiResponse> CreateRoomAsync(RoomViewModel viewModel)
@@ -296,7 +290,73 @@ namespace Services.Management
             if (membership == null)
                 return ApiResponse.Fail("Member not found in this room.");
 
-            var hasFinancialRecords = await _memberRepository.HasFinancialRecordsAsync(roomId, memberId);
+            return await OffboardMembershipAsync(membership, roomId, currentUserId, "Member removed successfully.");
+        }
+
+        public async Task<ApiResponse> UpdateRoomNameAsync(int roomId, string name, CancellationToken ct = default)
+        {
+            string? currentUserId = _currentUser.UserId;
+            if (string.IsNullOrEmpty(currentUserId))
+                return ApiResponse.Fail("You are not authorized to update this room.");
+
+            string trimmedName = name.Trim();
+            if (string.IsNullOrWhiteSpace(trimmedName))
+                return ApiResponse.Fail("Room name is required.");
+
+            var room = await _roomRepository.GetTrackedRoomWithMembersAsync(roomId);
+            if (room == null)
+                return ApiResponse.Fail("Room not found.");
+
+            if (!room.Members.Any(m => m.ApplicationUserId == currentUserId && !m.IsDeleted && m.LeftDate == null))
+                return ApiResponse.Fail("You are not authorized to rename this room.");
+
+            if (await _roomRepository.UserHasRoomWithNameAsync(trimmedName, currentUserId, excludeRoomId: roomId))
+                return ApiResponse.Fail("You are already a member of another room with this name.");
+
+            room.Name = trimmedName;
+            room.UpdatedDate = DateTimeProvider.NowIST;
+            room.UpdatedByUserId = currentUserId;
+            await _uow.SaveAsync();
+
+            var affectedUserIds = room.Members
+                .Where(m => !m.IsDeleted)
+                .Select(m => m.ApplicationUserId)
+                .Append(currentUserId);
+            _expenseCacheService.ClearCachesOnRoomDeleted(roomId, affectedUserIds, Array.Empty<DateTime>());
+
+            return ApiResponse<object>.SuccessRes(new { roomId = room.RoomId, name = room.Name }, "Room renamed successfully.");
+        }
+
+        public async Task<ApiResponse> LeaveRoomAsync(int roomId, CancellationToken ct = default)
+        {
+            string? currentUserId = _currentUser.UserId;
+            if (string.IsNullOrEmpty(currentUserId))
+                return ApiResponse.Fail("User is not authenticated.");
+
+            var room = await _roomRepository.GetTrackedRoomWithMembersAsync(roomId);
+            if (room == null)
+                return ApiResponse.Fail("Room not found.");
+
+            var myMembership = room.Members.FirstOrDefault(m =>
+                m.ApplicationUserId == currentUserId && !m.IsDeleted && m.LeftDate == null);
+
+            if (myMembership == null)
+                return ApiResponse.Fail("You are not an active member of this room.");
+
+            int activeConfirmedMembers = room.Members.Count(m => !m.IsDeleted && m.LeftDate == null && !m.IsPending);
+            if (activeConfirmedMembers <= 1)
+                return ApiResponse.Fail("You are the last active member in this room. Delete the room instead.");
+
+            return await OffboardMembershipAsync(myMembership, roomId, currentUserId, "You have left the room.");
+        }
+
+        private async Task<ApiResponse> OffboardMembershipAsync(
+            Member membership,
+            int roomId,
+            string actorUserId,
+            string successMessage)
+        {
+            var hasFinancialRecords = await _memberRepository.HasFinancialRecordsAsync(roomId, membership.MemberId);
 
             await _uow.BeginTransactionAsync();
             try
@@ -312,19 +372,36 @@ namespace Services.Management
                     membership.LeftDate = DateTimeProvider.NowIST;
                 }
 
+                if (!string.IsNullOrWhiteSpace(membership.Email))
+                {
+                    var pendingInvites = await _invitationRepository.GetTrackedPendingInvitationsAsync(
+                        roomId,
+                        membership.Email.Trim().ToLowerInvariant());
+
+                    foreach (var invite in pendingInvites)
+                    {
+                        invite.Status = InvitationStatus.Revoked;
+                        invite.UpdatedDate = DateTimeProvider.NowIST;
+                        invite.UpdatedByUserId = actorUserId;
+                    }
+                }
+
                 await _uow.SaveAsync();
                 await _uow.CommitTransactionAsync();
 
                 var affectedUserIds = await _memberRepository.GetActiveMemberApplicationUserIdsAsync(roomId);
-                _cacheService.ClearRoomsCache(affectedUserIds.Append(membership.ApplicationUserId));
+                _expenseCacheService.ClearCachesOnRoomDeleted(
+                    roomId,
+                    affectedUserIds.Append(membership.ApplicationUserId).Append(actorUserId),
+                    Array.Empty<DateTime>());
 
-                return ApiResponse.SuccessRes("Member removed successfully.");
+                return ApiResponse.SuccessRes(successMessage);
             }
             catch (Exception ex)
             {
                 await _uow.RollbackTransactionAsync();
-                Serilog.Log.Error(ex, "An error occurred while removing member {MemberId} from room {RoomId}", memberId, roomId);
-                return ApiResponse.Fail("An error occurred while removing the member.");
+                Serilog.Log.Error(ex, "An error occurred while offboarding member {MemberId} from room {RoomId}", membership.MemberId, roomId);
+                return ApiResponse.Fail("An error occurred while updating room membership.");
             }
         }
 
@@ -361,6 +438,170 @@ namespace Services.Management
             };
 
             return ApiResponse<InvitationDetailsResponse>.SuccessRes(response, "Invitation details retrieved successfully.");
+        }
+
+        public async Task<ApiResponse<List<RoomInvitationItemResponse>>> GetPendingInvitationsForCurrentUserAsync(CancellationToken ct = default)
+        {
+            string? currentUserId = _currentUser.UserId;
+            if (string.IsNullOrEmpty(currentUserId))
+                return ApiResponse<List<RoomInvitationItemResponse>>.Fail(null, "User is not authenticated.");
+
+            var user = await _userManager.FindByIdAsync(currentUserId);
+            if (user == null || string.IsNullOrWhiteSpace(user.Email))
+                return ApiResponse<List<RoomInvitationItemResponse>>.Fail(null, "User email not found.");
+
+            var nowIst = DateTimeProvider.NowIST;
+            var invites = await _invitationRepository.GetPendingInvitationsForEmailAsync(user.Email.Trim().ToLowerInvariant(), nowIst, ct);
+            var items = await MapInvitationItemsAsync(invites, includeToken: true, nowIst);
+
+            return ApiResponse<List<RoomInvitationItemResponse>>.SuccessRes(items, "Pending invitations retrieved successfully.");
+        }
+
+        public async Task<ApiResponse<List<RoomInvitationItemResponse>>> GetRoomInvitationsAsync(int roomId, CancellationToken ct = default)
+        {
+            string? currentUserId = _currentUser.UserId;
+            if (string.IsNullOrEmpty(currentUserId) || !await _memberRepository.IsActiveMemberAsync(roomId, currentUserId))
+                return ApiResponse<List<RoomInvitationItemResponse>>.Fail(null, "You are not authorized to view invitations for this room.");
+
+            var invites = await _invitationRepository.GetInvitationsByRoomIdAsync(roomId, ct);
+            var items = await MapInvitationItemsAsync(invites, includeToken: false, DateTimeProvider.NowIST);
+
+            return ApiResponse<List<RoomInvitationItemResponse>>.SuccessRes(items, "Room invitations retrieved successfully.");
+        }
+
+        public async Task<ApiResponse> ResendInvitationAsync(int invitationId, CancellationToken ct = default)
+        {
+            string? currentUserId = _currentUser.UserId;
+            if (string.IsNullOrEmpty(currentUserId))
+                return ApiResponse.Fail("User is not authenticated.");
+
+            var invitation = await _invitationRepository.GetTrackedByIdWithRoomAndMembersAsync(invitationId, ct);
+            if (invitation == null)
+                return ApiResponse.Fail("Invitation not found.");
+
+            if (!invitation.Room.Members.Any(m => m.ApplicationUserId == currentUserId && !m.IsDeleted && m.LeftDate == null))
+                return ApiResponse.Fail("You are not authorized to resend this invitation.");
+
+            if (invitation.Status == InvitationStatus.Accepted)
+                return ApiResponse.Fail("This invitation has already been accepted.");
+
+            if (invitation.Status == InvitationStatus.Revoked)
+                return ApiResponse.Fail("Revoked invitations cannot be resent. Add the member again to send a new invitation.");
+
+            invitation.Token = Guid.NewGuid().ToString("N");
+            invitation.Status = InvitationStatus.Pending;
+            invitation.ExpiresAt = DateTimeProvider.NowIST.AddDays(7);
+            invitation.UpdatedDate = DateTimeProvider.NowIST;
+            invitation.UpdatedByUserId = currentUserId;
+            await _uow.SaveAsync();
+
+            var inviterUser = await _userManager.FindByIdAsync(currentUserId);
+            string inviterName = inviterUser?.UserName ?? "A friend";
+
+            bool sent = await TrySendInvitationEmailAsync(
+                inviterName,
+                invitation.Room.Name ?? "Room",
+                invitation.Token,
+                invitation.InvitedEmail,
+                invitation.InvitedName);
+
+            return sent
+                ? ApiResponse.SuccessRes("Invitation resent successfully.")
+                : ApiResponse.SuccessRes("Invitation renewed, but could not send email notification.");
+        }
+
+        public async Task<ApiResponse> RevokeInvitationAsync(int invitationId, CancellationToken ct = default)
+        {
+            string? currentUserId = _currentUser.UserId;
+            if (string.IsNullOrEmpty(currentUserId))
+                return ApiResponse.Fail("User is not authenticated.");
+
+            var invitation = await _invitationRepository.GetTrackedByIdWithRoomAndMembersAsync(invitationId, ct);
+            if (invitation == null)
+                return ApiResponse.Fail("Invitation not found.");
+
+            if (!invitation.Room.Members.Any(m => m.ApplicationUserId == currentUserId && !m.IsDeleted && m.LeftDate == null))
+                return ApiResponse.Fail("You are not authorized to revoke this invitation.");
+
+            if (invitation.Status == InvitationStatus.Accepted)
+                return ApiResponse.Fail("Accepted invitations cannot be revoked. Remove the member from the room instead.");
+
+            invitation.Status = InvitationStatus.Revoked;
+            invitation.UpdatedDate = DateTimeProvider.NowIST;
+            invitation.UpdatedByUserId = currentUserId;
+
+            var pendingMember = invitation.Room.Members.FirstOrDefault(m =>
+                !m.IsDeleted
+                && m.IsPending
+                && !string.IsNullOrWhiteSpace(m.Email)
+                && string.Equals(m.Email.Trim(), invitation.InvitedEmail.Trim(), StringComparison.OrdinalIgnoreCase));
+
+            string? invitedUserId = pendingMember?.ApplicationUserId;
+            if (pendingMember != null && !await _memberRepository.HasFinancialRecordsAsync(invitation.RoomId, pendingMember.MemberId))
+            {
+                pendingMember.IsDeleted = true;
+                pendingMember.LeftDate = DateTimeProvider.NowIST;
+                pendingMember.UpdatedDate = DateTimeProvider.NowIST;
+                pendingMember.UpdatedByUserId = currentUserId;
+            }
+
+            await _uow.SaveAsync();
+
+            _cacheService.ClearRoomsCache(
+                invitation.Room.Members
+                    .Select(m => m.ApplicationUserId)
+                    .Append(invitedUserId)
+                    .Append(currentUserId));
+
+            return ApiResponse.SuccessRes("Invitation revoked successfully.");
+        }
+
+        private async Task<List<RoomInvitationItemResponse>> MapInvitationItemsAsync(
+            IReadOnlyList<RoomInvitation> invites,
+            bool includeToken,
+            DateTime nowIst)
+        {
+            var inviterNames = new Dictionary<string, string>();
+            var creatorIds = invites
+                .Select(i => i.CreatedByUserId)
+                .Where(id => !string.IsNullOrEmpty(id))
+                .Distinct()
+                .ToList();
+
+            foreach (var creatorId in creatorIds)
+            {
+                var u = await _userManager.FindByIdAsync(creatorId!);
+                if (u != null && !string.IsNullOrEmpty(u.UserName))
+                {
+                    inviterNames[creatorId!] = u.UserName;
+                }
+            }
+
+            return invites.Select(i =>
+            {
+                string statusText = i.Status == InvitationStatus.Pending && i.ExpiresAt < nowIst
+                    ? InvitationStatus.Expired.ToString()
+                    : i.Status.ToString();
+
+                string inviterName = !string.IsNullOrEmpty(i.CreatedByUserId) && inviterNames.TryGetValue(i.CreatedByUserId, out var name)
+                    ? name
+                    : (i.Room?.CreatedByUser?.UserName ?? "A friend");
+
+                return new RoomInvitationItemResponse
+                {
+                    Id = i.Id,
+                    RoomId = i.RoomId,
+                    RoomName = i.Room?.Name ?? "Unnamed Room",
+                    InvitedEmail = i.InvitedEmail,
+                    InvitedName = i.InvitedName,
+                    Token = includeToken ? i.Token : null,
+                    Status = statusText,
+                    ExpiresAt = i.ExpiresAt,
+                    AcceptedAt = i.AcceptedAt,
+                    CreatedDate = i.CreatedDate,
+                    InviterName = inviterName
+                };
+            }).ToList();
         }
 
         public async Task<ApiResponse> AcceptInvitationAsync(string token, string currentUserId)

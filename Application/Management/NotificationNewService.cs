@@ -3,87 +3,76 @@
     public class NotificationNewService : INotificationServices
     {
         private readonly IUnitOfWork _uow;
+        private readonly INotificationRepository _notificationRepository;
         private readonly ICurrentUserService _currentUser;
         private readonly UserManager<ApplicationUser> _userManager;
 
-        private IRepository<PushNotification> NotificationRepo => _uow.Repository<PushNotification>();
-
         public NotificationNewService(
             IUnitOfWork uow,
+            INotificationRepository notificationRepository,
             ICurrentUserService currentUser,
             UserManager<ApplicationUser> userManager)
         {
             _uow = uow;
+            _notificationRepository = notificationRepository;
             _currentUser = currentUser;
             _userManager = userManager;
         }
 
-        public async Task<ApiResponse> GetNotificationsAsync()
+        public async Task<ApiResponse> GetNotificationsAsync(int limit = 30, CancellationToken ct = default)
         {
             string? userId = _currentUser.UserId;
             if (string.IsNullOrEmpty(userId)) return ApiResponse.Fail("User not found.");
 
-            var notifications = await NotificationRepo.GetAllAsync(n => n.UserId == userId);
+            int safeLimit = Math.Clamp(limit, 1, 100);
+            var notifications = await _notificationRepository.GetLatestForUserAsync(userId, safeLimit, ct);
 
-            var sortedNotifications = notifications.OrderByDescending(n => n.SentAt).ToList();
+            var response = notifications.Select(n => new NotificationResponse
+            {
+                Id = n.Id,
+                Title = n.Title,
+                Body = n.Body,
+                SentAt = n.SentAt,
+                IsRead = n.IsRead
+            }).ToList();
 
-            return ApiResponse<IEnumerable<PushNotification>>.SuccessRes(sortedNotifications, "Notifications fetched successfully.");
+            return ApiResponse<List<NotificationResponse>>.SuccessRes(response, "Notifications fetched successfully.");
         }
 
-        public async Task<ApiResponse> MarkAllReadAsync()
+        public async Task<ApiResponse> MarkAllReadAsync(CancellationToken ct = default)
         {
             string? userId = _currentUser.UserId;
             if (string.IsNullOrEmpty(userId)) return ApiResponse.Fail("User not found.");
 
-            var unreadNotifications = await NotificationRepo.GetAllAsync(n => n.UserId == userId && !n.IsRead);
-
-            if (!unreadNotifications.Any())
-                return ApiResponse.SuccessRes("All notifications are already read.");
-
-            foreach (var notification in unreadNotifications)
-            {
-                notification.IsRead = true;
-                NotificationRepo.Update(notification);
-            }
-
-            await _uow.SaveAsync();
-            return ApiResponse.SuccessRes("Notifications marked as read.");
+            int updated = await _notificationRepository.MarkAllReadAsync(userId, ct);
+            return ApiResponse.SuccessRes(updated == 0
+                ? "All notifications are already read."
+                : "Notifications marked as read.");
         }
 
-        public async Task<ApiResponse> ClearAllAsync()
+        public async Task<ApiResponse> ClearAllAsync(CancellationToken ct = default)
         {
             string? userId = _currentUser.UserId;
             if (string.IsNullOrEmpty(userId)) return ApiResponse.Fail("User not found.");
 
-            var allNotifications = await NotificationRepo.GetAllAsync(n => n.UserId == userId);
-
-            if (!allNotifications.Any())
-                return ApiResponse.SuccessRes("No notifications to clear.");
-
-            // Assuming your generic repository has a DeleteRange/RemoveRange method. 
-            // If not, you can loop and call NotificationRepo.Delete() or add DeleteRange to the repo.
-            foreach (var note in allNotifications)
-            {
-                NotificationRepo.Delete(note);
-            }
-
-            await _uow.SaveAsync();
-            return ApiResponse.SuccessRes("All notifications cleared.");
+            int deleted = await _notificationRepository.ClearAllAsync(userId, ct);
+            return ApiResponse.SuccessRes(deleted == 0
+                ? "No notifications to clear."
+                : "All notifications cleared.");
         }
 
         public async Task<ApiResponse> DeleteNotificationAsync(int notificationId)
         {
             string? userId = _currentUser.UserId;
 
-            var notification = await NotificationRepo.GetByIdAsync(notificationId);
-
+            var notification = await _notificationRepository.GetByIdAsync(notificationId);
             if (notification == null)
                 return ApiResponse.Fail("Notification not found.");
 
             if (notification.UserId != userId)
                 return ApiResponse.Fail("Unauthorized to delete this notification.");
 
-            NotificationRepo.Delete(notification);
+            _notificationRepository.Delete(notification);
             await _uow.SaveAsync();
 
             return ApiResponse.SuccessRes("Notification deleted.");
@@ -104,7 +93,6 @@
             user.UpdatedDate = DateTimeProvider.NowIST;
 
             var result = await _userManager.UpdateAsync(user);
-
             if (!result.Succeeded)
                 return ApiResponse.Fail("Failed to register device token.");
 

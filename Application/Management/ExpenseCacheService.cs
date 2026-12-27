@@ -4,6 +4,9 @@ namespace Services.Management
     {
         private static readonly TimeSpan PastMonthlyTrendTtl = TimeSpan.FromHours(12);
         private static readonly TimeSpan UserExpensesTtl = TimeSpan.FromDays(30);
+        private static readonly TimeSpan RoomLedgerTtl = TimeSpan.FromHours(6);
+        private static readonly TimeSpan DashboardAnalyticsTtl = TimeSpan.FromHours(6);
+        private static readonly string[] DashboardRanges = { "6m", "9m", "1y" };
         private readonly IAppCacheStore _cacheStore;
 
         public ExpenseCacheService(IAppCacheStore cacheStore)
@@ -36,6 +39,7 @@ namespace Services.Management
             foreach (var uid in userIds)
             {
                 keysToInvalidate.Add(CacheHelper.GetRoomsUserKey(uid));
+                AddDashboardInvalidationKeys(keysToInvalidate, roomId, uid);
             }
 
             if (affectedMonths != null)
@@ -51,6 +55,7 @@ namespace Services.Management
                     foreach (var uid in userIds)
                     {
                         keysToInvalidate.Add(CacheHelper.GetUserExpensesKey(uid, month));
+                        keysToInvalidate.Add(CacheHelper.GetRoomLedgerKey(roomId, uid, month));
                     }
                 }
             }
@@ -128,6 +133,68 @@ namespace Services.Management
                 expectedEpoch);
         }
 
+        public long GetRoomLedgerEpoch(int roomId, string userId, DateTime targetMonth)
+        {
+            if (roomId <= 0 || string.IsNullOrWhiteSpace(userId))
+                return 0;
+
+            return _cacheStore.GetEpoch(CacheHelper.GetRoomLedgerKey(roomId, userId, targetMonth));
+        }
+
+        public bool TryGetRoomLedger(int roomId, string userId, DateTime targetMonth, out RoomExpenseResponse? response)
+        {
+            if (roomId <= 0 || string.IsNullOrWhiteSpace(userId))
+            {
+                response = null;
+                return false;
+            }
+
+            return _cacheStore.TryGetValue(CacheHelper.GetRoomLedgerKey(roomId, userId, targetMonth), out response);
+        }
+
+        public void SetRoomLedger(int roomId, string userId, DateTime targetMonth, RoomExpenseResponse response, long? expectedEpoch = null)
+        {
+            if (roomId <= 0 || string.IsNullOrWhiteSpace(userId) || response == null)
+                return;
+
+            _cacheStore.Set(
+                CacheHelper.GetRoomLedgerKey(roomId, userId, targetMonth),
+                response,
+                RoomLedgerTtl,
+                expectedEpoch);
+        }
+
+        public long GetDashboardAnalyticsEpoch(int roomId, string userId, string range, bool summaryOnly)
+        {
+            if (roomId <= 0 || string.IsNullOrWhiteSpace(userId))
+                return 0;
+
+            return _cacheStore.GetEpoch(CacheHelper.GetDashboardAnalyticsKey(roomId, userId, range, summaryOnly));
+        }
+
+        public bool TryGetDashboardAnalytics(int roomId, string userId, string range, bool summaryOnly, out DashboardAnalyticsResponse? response)
+        {
+            if (roomId <= 0 || string.IsNullOrWhiteSpace(userId))
+            {
+                response = null;
+                return false;
+            }
+
+            return _cacheStore.TryGetValue(CacheHelper.GetDashboardAnalyticsKey(roomId, userId, range, summaryOnly), out response);
+        }
+
+        public void SetDashboardAnalytics(int roomId, string userId, string range, bool summaryOnly, DashboardAnalyticsResponse response, long? expectedEpoch = null)
+        {
+            if (roomId <= 0 || string.IsNullOrWhiteSpace(userId) || response == null)
+                return;
+
+            _cacheStore.Set(
+                CacheHelper.GetDashboardAnalyticsKey(roomId, userId, range, summaryOnly),
+                response,
+                DashboardAnalyticsTtl,
+                expectedEpoch);
+        }
+
         internal static void ClearRoomAndUserMonthCaches(IAppCacheStore cacheStore, int roomId, DateTime month, IEnumerable<string?> affectedUserIds)
         {
             var keysToInvalidate = new List<string>
@@ -139,9 +206,20 @@ namespace Services.Management
             {
                 keysToInvalidate.Add(CacheHelper.GetRoomsUserKey(uid));
                 keysToInvalidate.Add(CacheHelper.GetUserExpensesKey(uid, month));
+                keysToInvalidate.Add(CacheHelper.GetRoomLedgerKey(roomId, uid, month));
+                AddDashboardInvalidationKeys(keysToInvalidate, roomId, uid);
             }
 
             cacheStore.InvalidateRange(keysToInvalidate);
+        }
+
+        private static void AddDashboardInvalidationKeys(List<string> keys, int roomId, string userId)
+        {
+            foreach (var range in DashboardRanges)
+            {
+                keys.Add(CacheHelper.GetDashboardAnalyticsKey(roomId, userId, range, false));
+                keys.Add(CacheHelper.GetDashboardAnalyticsKey(roomId, userId, range, true));
+            }
         }
 
         private static List<string> NormalizeUserIds(IEnumerable<string?>? affectedUserIds)

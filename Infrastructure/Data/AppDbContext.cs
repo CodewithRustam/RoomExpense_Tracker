@@ -1,16 +1,9 @@
-using ExpenseTrakcerHepler;
-
 namespace Infrastructure.Data
 {
     public class AppDbContext : IdentityDbContext<ApplicationUser>, IDataProtectionKeyContext
     {
-        private readonly ICurrentUserService? _currentUserService;
-
-        public AppDbContext(
-            DbContextOptions<AppDbContext> options,
-            ICurrentUserService? currentUserService = null) : base(options)
+        public AppDbContext(DbContextOptions<AppDbContext> options) : base(options)
         {
-            _currentUserService = currentUserService;
         }
 
         public DbSet<Room> Rooms { get; set; }
@@ -23,49 +16,10 @@ namespace Infrastructure.Data
         public DbSet<PushNotification> Notifications { get; set; }
         public DbSet<RoomInvitation> RoomInvitations { get; set; }
         public DbSet<EmailTemplate> EmailTemplates { get; set; }
+        public DbSet<UserRefreshToken> RefreshTokens { get; set; }
 
         public DbSet<DataProtectionKey> DataProtectionKeys { get; set; } = null!;
 
-        public override async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
-        {
-            ApplyAuditInformation();
-            return await base.SaveChangesAsync(cancellationToken);
-        }
-
-        public override int SaveChanges()
-        {
-            ApplyAuditInformation();
-            return base.SaveChanges();
-        }
-
-        private void ApplyAuditInformation()
-        {
-            var currentUserId = _currentUserService?.UserId;
-            var now = DateTimeProvider.NowIST;
-
-            foreach (var entry in ChangeTracker.Entries<IAuditableEntity>())
-            {
-                if (entry.State == EntityState.Added)
-                {
-                    if (entry.Entity.CreatedDate == default)
-                    {
-                        entry.Entity.CreatedDate = now;
-                    }
-                    if (string.IsNullOrEmpty(entry.Entity.CreatedByUserId) && !string.IsNullOrEmpty(currentUserId))
-                    {
-                        entry.Entity.CreatedByUserId = currentUserId;
-                    }
-                }
-                else if (entry.State == EntityState.Modified)
-                {
-                    entry.Entity.UpdatedDate = now;
-                    if (!string.IsNullOrEmpty(currentUserId))
-                    {
-                        entry.Entity.UpdatedByUserId = currentUserId;
-                    }
-                }
-            }
-        }
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);
@@ -94,6 +48,8 @@ namespace Infrastructure.Data
 
                 entity.HasIndex(e => e.RoomId);
                 entity.HasIndex(e => new { e.RoomId, e.Date });
+                entity.HasIndex(e => new { e.RoomId, e.IsDeleted, e.Date });
+                entity.HasIndex(e => new { e.MemberId, e.Date });
 
                 entity.HasQueryFilter(e => (e.IsDeleted == false || e.IsDeleted == null) && !e.Room.IsDeleted && !e.Member.IsDeleted);
             });
@@ -107,6 +63,9 @@ namespace Infrastructure.Data
 
                 entity.Property(m => m.JoinedDate)
                     .HasDefaultValueSql("DATEADD(MINUTE, 330, GETUTCDATE())");
+
+                entity.HasIndex(m => new { m.ApplicationUserId, m.IsDeleted });
+                entity.HasIndex(m => new { m.RoomId, m.IsDeleted });
 
                 entity.HasQueryFilter(m => !m.IsDeleted && !m.Room.IsDeleted);
             });
@@ -185,9 +144,13 @@ namespace Infrastructure.Data
                                             && !es.Member.IsDeleted);
             });
 
-            modelBuilder.Entity<Settlement>()
-                   .Property(s => s.Amount)
-                   .HasPrecision(18, 2); 
+            modelBuilder.Entity<Settlement>(entity =>
+            {
+                entity.Property(s => s.Amount)
+                      .HasPrecision(18, 2);
+
+                entity.HasIndex(s => new { s.RoomId, s.SettlementForDate });
+            }); 
 
             modelBuilder.Entity<EmailTemplate>(entity =>
             {
@@ -215,6 +178,28 @@ namespace Infrastructure.Data
 
                 entity.Property(e => e.CreatedDate)
                       .HasDefaultValueSql("DATEADD(MINUTE, 330, GETUTCDATE())");
+            });
+
+            modelBuilder.Entity<UserRefreshToken>(entity =>
+            {
+                entity.HasKey(rt => rt.Id);
+
+                entity.HasOne(rt => rt.User)
+                      .WithMany()
+                      .HasForeignKey(rt => rt.UserId)
+                      .OnDelete(DeleteBehavior.Cascade);
+
+                entity.Property(rt => rt.TokenHash)
+                      .HasMaxLength(128)
+                      .IsRequired();
+
+                entity.Property(rt => rt.DeviceFingerprintHash)
+                      .HasMaxLength(128);
+
+                entity.HasIndex(rt => rt.TokenHash)
+                      .IsUnique();
+
+                entity.HasIndex(rt => new { rt.UserId, rt.RevokedAt });
             });
         }
     }

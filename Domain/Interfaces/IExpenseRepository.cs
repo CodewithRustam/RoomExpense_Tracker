@@ -6,21 +6,21 @@ namespace Domain.Interfaces
 {
     public interface IExpenseRepository : IRepository<Expense>
     {
-        Task<IReadOnlyList<ExpenseRecordDto>> GetMonthlyExpenses(int roomId, DateTime selectedMonth);
+        Task<IReadOnlyList<ExpenseRecordDto>> GetMonthlyExpenses(int roomId, DateTime selectedMonth, CancellationToken ct = default);
 
-        Task<IReadOnlyList<UserExpenseDto>> GetUserExpenses(string userId, DateTime month);
+        Task<IReadOnlyList<UserExpenseDto>> GetUserExpenses(string userId, DateTime month, CancellationToken ct = default);
 
         Task<IReadOnlyList<Expense>> GetExpensesForMembers(int roomId, int payerMemberId, int receiverMemberId, DateTime monthStart, DateTime monthEnd);
 
-        Task<IReadOnlyList<Expense>> GetHomeExpenseTrends(int roomId, DateTime startDate);
+        Task<IReadOnlyList<Expense>> GetRoomExpensesInRangeAsync(int roomId, DateTime startDate, DateTime endDateExclusive, CancellationToken ct = default);
 
-        Task<IReadOnlyList<Expense>> GetRoomExpensesInRangeAsync(int roomId, DateTime startDate, DateTime endDateExclusive);
+        Task<decimal> GetRoomTotalInRangeAsync(int roomId, DateTime startDate, DateTime endDateExclusive, CancellationToken ct = default);
 
-        Task<IReadOnlyList<string>> GetExpenseMonths(int roomId);
+        Task<IReadOnlyList<string>> GetExpenseMonths(int roomId, CancellationToken ct = default);
 
-        Task<IReadOnlyList<string>> GetExpenseMonthsByUserId(string userId);
+        Task<IReadOnlyList<string>> GetExpenseMonthsByUserId(string userId, CancellationToken ct = default);
 
-        Task<DateTime?> GetLatestExpenseDateAsync(int roomId);
+        Task<DateTime?> GetLatestExpenseDateAsync(int roomId, CancellationToken ct = default);
 
         Task<IReadOnlyList<DateTime>> GetDistinctExpenseMonthsAsync(int roomId);
 
@@ -31,6 +31,5 @@ namespace Domain.Interfaces
         Task<bool> IsExpenseExist(Expense expense);
 
         Task<bool> IsExpenseExistForUser(Expense expense);
-
     }
 }

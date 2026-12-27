@@ -3,11 +3,15 @@ namespace Services.ViewModels.ApiViewModels
     public class RoomExpenseResponse
     {
         public int RoomId { get; set; }
-        public string RoomName { get; set; } = null!;
+        public string RoomName { get; set; } = string.Empty;
         public List<string> AvailableMonths { get; set; } = new();
-        public string SelectedMonth { get; set; } = null!;
-        public decimal TotalMontlyExpense { get; set; }
+        public string SelectedMonth { get; set; } = string.Empty;
+        public decimal TotalMonthlyExpense { get; set; }
         public string? CreatedByUserId { get; set; }
+        public int TotalCount { get; set; }
+        public int? Page { get; set; }
+        public int? PageSize { get; set; }
+        public bool HasMore { get; set; }
         public List<MemberExpenseSummary> MembersSummary { get; set; } = new();
         public List<ExpenseDetailResponse> Expenses { get; set; } = new();
     }
@@ -15,18 +19,18 @@ namespace Services.ViewModels.ApiViewModels
     public class ExpenseDetailResponse
     {
         public int ExpenseId { get; set; }
-        public int RoomId { get; set; }
-        public string Item { get; set; } = null!;
+        public string Item { get; set; } = string.Empty;
         public decimal Amount { get; set; }
         public DateTime Date { get; set; }
-        public string PayerName { get; set; } = null!;
+        public string PayerName { get; set; } = string.Empty;
         public int PayerId { get; set; }
-        public string Category { get; set; } = null!;
-        public string IconName { get; set; } = null!;
+        public string Category { get; set; } = string.Empty;
+        public string IconName { get; set; } = string.Empty;
         public bool IsEditShow { get; set; }
         public int SplitType { get; set; }
         public List<ExpenseSplitDto> Splits { get; set; } = new();
     }
+
     public class MemberExpenseSummary
     {
         public int MemberId { get; set; }

@@ -1,10 +1,8 @@
-using Services.Interfaces;
-
-namespace AppExpenseTracker.Controllers
+namespace AppExpenseTrackerApi.Controllers
 {
     [ApiController]
     [Route("api/[controller]")]
-    public class AccountController : ControllerBase
+    public class AccountController : ApiControllerBase
     {
         private readonly SignInManager<ApplicationUser> _signInManager;
         private readonly UserManager<ApplicationUser> _userManager;
@@ -15,6 +13,7 @@ namespace AppExpenseTracker.Controllers
         private readonly IRateLimitService _rateLimitService;
         private readonly IRoomServices _roomServices;
         private readonly IEmailTemplateService _emailTemplateService;
+        private readonly IAccountService _accountService;
 
         public AccountController(
             SignInManager<ApplicationUser> signInManager,
@@ -25,7 +24,8 @@ namespace AppExpenseTracker.Controllers
             ITokenService tokenService,
             IRateLimitService rateLimitService,
             IRoomServices roomServices,
-            IEmailTemplateService emailTemplateService)
+            IEmailTemplateService emailTemplateService,
+            IAccountService accountService)
         {
             _signInManager = signInManager;
             _userManager = userManager;
@@ -36,10 +36,11 @@ namespace AppExpenseTracker.Controllers
             _rateLimitService = rateLimitService;
             _roomServices = roomServices;
             _emailTemplateService = emailTemplateService;
+            _accountService = accountService;
         }
 
         [HttpPost("login")]
-        public async Task<IActionResult> Login([FromBody] LoginViewModel model)
+        public async Task<IActionResult> Login([FromBody] LoginViewModel model, CancellationToken ct = default)
         {
             if (!ModelState.IsValid)
                 return BadRequest(ApiResponse.Fail("Invalid request data."));
@@ -64,7 +65,7 @@ namespace AppExpenseTracker.Controllers
 
             var user = await _userManager.FindByNameAsync(model.UserName!) ?? await _userManager.FindByEmailAsync(model.UserName!);
 
-            if (user == null || !await _userManager.CheckPasswordAsync(user, model.Password!))
+            if (user == null || await _userManager.IsLockedOutAsync(user) || !await _userManager.CheckPasswordAsync(user, model.Password!))
                 return Unauthorized(ApiResponse.Fail("Invalid login attempt."));
 
             // On successful login, clear the user rate limit counter
@@ -74,18 +75,8 @@ namespace AppExpenseTracker.Controllers
             }
 
             string? deviceFingerprint = Request.Headers["X-Device-Fingerprint"].FirstOrDefault();
-
-            var token = _tokenService.GenerateJwtToken(user, deviceFingerprint);
-
-            if (!string.IsNullOrWhiteSpace(deviceFingerprint))
-            {
-                // Encrypt token payload with client-derived key so raw JWT is never exposed in response body
-                string encryptedToken = _tokenService.EncryptTokenForClient(token, deviceFingerprint);
-                return Ok(new { success = true, message = "Login successful", token = encryptedToken, encrypted = true });
-            }
-
-            // Fallback for Swagger or direct tools without device fingerprint
-            return Ok(new { success = true, message = "Login successful", token, encrypted = false });
+            var authPayload = await _accountService.IssueAuthTokensAsync(user, deviceFingerprint, "Login successful", ct);
+            return Ok(authPayload);
         }
 
         [HttpPost("register")]
@@ -129,13 +120,6 @@ namespace AppExpenseTracker.Controllers
             return BadRequest(ApiResponse<List<string>>.Fail(identityErrors, "User registration failed."));
         }
 
-        [HttpPost("logout")]
-        public async Task<IActionResult> Logout()
-        {
-            await _signInManager.SignOutAsync();
-            return Ok(ApiResponse.SuccessRes("Logged out successfully"));
-        }
-
         [HttpPost("forgot-password")]
         public async Task<IActionResult> ForgotPassword([FromBody] ForgotPasswordViewModel model)
         {
@@ -153,25 +137,25 @@ namespace AppExpenseTracker.Controllers
                     return StatusCode(StatusCodes.Status429TooManyRequests, ApiResponse.Fail("Too many requests from your connection. Please wait 1 minute."));
                 }
 
-                // 2. Database User Lookup: Verify email existence
+                const string genericSuccessMessage = "If an account with that email exists, a password reset link has been sent.";
+
+                // 2. Database User Lookup: return generic response even when user does not exist to prevent account enumeration
                 var emailNormalized = model.Email!.Trim().ToLowerInvariant();
                 var user = await _userManager.FindByEmailAsync(emailNormalized);
 
                 if (user == null || string.IsNullOrEmpty(user.Email))
-                    return BadRequest(ApiResponse.Fail("User with this email address does not exist."));
+                    return Ok(ApiResponse.SuccessRes(genericSuccessMessage));
 
-                // 3. Per-Email Rate Limit: Protect user's inbox from multiple emails
+                // 3. Per-Email Rate Limit: suppress duplicate emails silently without disclosing account existence
                 string emailRateLimitKey = $"RateLimit_ForgotPassword_Email_{emailNormalized}";
-
                 if (_rateLimitService.IsRateLimited(emailRateLimitKey, 1, TimeSpan.FromMinutes(1)))
                 {
-                    return StatusCode(StatusCodes.Status429TooManyRequests, ApiResponse.Fail("Please wait 1 minute before requesting another password reset email."));
+                    return Ok(ApiResponse.SuccessRes(genericSuccessMessage));
                 }
 
                 string shortCode = await _passwordResetLinkService.AddPasswordResetLink(user.Email);
-
                 if (string.IsNullOrEmpty(shortCode))
-                    return BadRequest(ApiResponse.Fail("Could not generate password reset link."));
+                    return Ok(ApiResponse.SuccessRes(genericSuccessMessage));
 
                 var baseUrl = _configuration["FrontendSettings:BaseUrl"] ?? "https://splitx-exp.netlify.app";
                 string resetUrl = $"{baseUrl}/reset/reset-password?code={shortCode}";
@@ -181,7 +165,7 @@ namespace AppExpenseTracker.Controllers
 
                 await _emailSender.SendEmailAsync(user.Email, "Reset Your Password", body);
 
-                return Ok(ApiResponse.SuccessRes("Password reset link sent successfully."));
+                return Ok(ApiResponse.SuccessRes(genericSuccessMessage));
             }
             catch (Exception ex)
             {
@@ -232,7 +216,7 @@ namespace AppExpenseTracker.Controllers
             return BadRequest(ApiResponse<List<string>>.Fail(errors, string.Join(", ", errors)));
         }
 
-        [HttpPost("verify-resetpassword-link")]
+        [HttpPost("reset-token/verify")]
         public async Task<IActionResult> VerifyResetPasswordLink([FromBody] VerifyEmailLinkVM verifyEmailLink)
         {
             if (!ModelState.IsValid)
@@ -258,14 +242,81 @@ namespace AppExpenseTracker.Controllers
             return Ok(ApiResponse.SuccessRes("Token is valid"));
         }
 
-        [HttpGet("check-email")]
-        public async Task<IActionResult> CheckEmail([FromQuery] string email)
+        [Authorize]
+        [HttpGet("me")]
+        public async Task<IActionResult> GetMe(CancellationToken ct = default)
         {
-            if (string.IsNullOrEmpty(email))
-                return BadRequest(ApiResponse<object>.Fail(new { exists = false }, "Invalid email"));
+            var userId = GetCurrentUserId();
+            if (string.IsNullOrEmpty(userId))
+                return Unauthorized(ApiResponse.Fail("User is not authenticated."));
 
-            var user = await _userManager.FindByEmailAsync(email);
-            return Ok(ApiResponse<object>.SuccessRes(new { exists = user != null }, "Email check complete"));
+            var response = await _accountService.GetProfileAsync(userId, ct);
+            return FromNotFoundOrBadRequest(response);
+        }
+
+        [Authorize]
+        [HttpPut("profile")]
+        public async Task<IActionResult> UpdateProfile([FromBody] UpdateProfileRequest request, CancellationToken ct = default)
+        {
+            if (!ModelState.IsValid)
+                return BadRequest(ApiResponse<List<string>>.Fail(GetModelStateErrors(), "Validation failed."));
+
+            var userId = GetCurrentUserId();
+            if (string.IsNullOrEmpty(userId))
+                return Unauthorized(ApiResponse.Fail("User is not authenticated."));
+
+            string? deviceFingerprint = Request.Headers["X-Device-Fingerprint"].FirstOrDefault();
+            var response = await _accountService.UpdateProfileAsync(userId, request, deviceFingerprint, ct);
+            return FromResponse(response);
+        }
+
+        [Authorize]
+        [HttpPost("change-password")]
+        public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequest request, CancellationToken ct = default)
+        {
+            if (!ModelState.IsValid)
+                return BadRequest(ApiResponse<List<string>>.Fail(GetModelStateErrors(), "Validation failed."));
+
+            var userId = GetCurrentUserId();
+            if (string.IsNullOrEmpty(userId))
+                return Unauthorized(ApiResponse.Fail("User is not authenticated."));
+
+            var response = await _accountService.ChangePasswordAsync(userId, request, ct);
+            return FromResponse(response);
+        }
+
+        [Authorize]
+        [HttpDelete]
+        public async Task<IActionResult> DeleteAccount([FromBody] DeleteAccountRequest? request = null, CancellationToken ct = default)
+        {
+            var userId = GetCurrentUserId();
+            if (string.IsNullOrEmpty(userId))
+                return Unauthorized(ApiResponse.Fail("User is not authenticated."));
+
+            var response = await _accountService.DeleteAccountAsync(userId, request, ct);
+            return FromResponse(response);
+        }
+
+        [AllowAnonymous]
+        [HttpPost("refresh-token")]
+        public async Task<IActionResult> RefreshToken([FromBody] RefreshTokenRequest request, CancellationToken ct = default)
+        {
+            if (!ModelState.IsValid)
+                return BadRequest(ApiResponse.Fail("Invalid refresh token request."));
+
+            string clientIp = GetClientIpAddress();
+            if (_rateLimitService.IsRateLimited($"RateLimit_RefreshToken_IP_{clientIp}", 20, TimeSpan.FromMinutes(1)))
+            {
+                return StatusCode(StatusCodes.Status429TooManyRequests, ApiResponse.Fail("Too many token refresh attempts. Please slow down."));
+            }
+
+            string? deviceFingerprint = Request.Headers["X-Device-Fingerprint"].FirstOrDefault();
+            var response = await _accountService.RefreshTokenAsync(request.RefreshToken, deviceFingerprint, ct);
+
+            if (!response.Success)
+                return Unauthorized(ApiResponse.Fail(response.Message));
+
+            return Ok(response.Data);
         }
 
         #region Helpers
@@ -276,16 +327,6 @@ namespace AppExpenseTracker.Controllers
                 .SelectMany(v => v.Errors)
                 .Select(e => e.ErrorMessage)
                 .ToList();
-        }
-
-        private string GetClientIpAddress()
-        {
-            if (Request.Headers.TryGetValue("X-Forwarded-For", out var forwardedFor))
-            {
-                var ip = forwardedFor.FirstOrDefault()?.Split(',').FirstOrDefault()?.Trim();
-                if (!string.IsNullOrEmpty(ip)) return ip;
-            }
-            return HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown_ip";
         }
 
         #endregion

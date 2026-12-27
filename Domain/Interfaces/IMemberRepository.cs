@@ -2,13 +2,17 @@
 {
     public interface IMemberRepository : IRepository<Member>
     {
-        Task<IReadOnlyList<Member>> GetMembersByRoomId(int roomId, string? userId);
+        Task<IReadOnlyList<Member>> GetMembersByRoomId(int roomId, string? userId, CancellationToken ct = default);
 
         Task<Member?> GetLoggedInMemberDetails(int roomId, string memberName, string? userId);
 
+        Task<Member?> GetActiveMemberByUserIdAsync(int roomId, string? userId, CancellationToken ct = default);
+
+        Task<IReadOnlyList<Member>> GetTrackedMembersByUserIdAsync(string userId, CancellationToken ct = default);
+
         Task<Member?> GetRecipientMemberDetails(int roomId, string paidToMemberName);
 
-        Task<int> GetMemberIdAsync(string? userId, int roomId);
+        Task<int> GetMemberIdAsync(string? userId, int roomId, CancellationToken ct = default);
 
         Task<int> GetMemberCountAsync(int roomId);
 

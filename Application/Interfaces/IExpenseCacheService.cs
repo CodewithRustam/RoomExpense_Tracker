@@ -11,5 +11,11 @@ namespace Services.Interfaces
         long GetUserExpensesEpoch(string userId, DateTime targetMonth);
         bool TryGetUserExpenses(string userId, DateTime targetMonth, out List<UserExpenseResponse>? response);
         void SetUserExpenses(string userId, DateTime targetMonth, List<UserExpenseResponse> response, long? expectedEpoch = null);
+        long GetRoomLedgerEpoch(int roomId, string userId, DateTime targetMonth);
+        bool TryGetRoomLedger(int roomId, string userId, DateTime targetMonth, out RoomExpenseResponse? response);
+        void SetRoomLedger(int roomId, string userId, DateTime targetMonth, RoomExpenseResponse response, long? expectedEpoch = null);
+        long GetDashboardAnalyticsEpoch(int roomId, string userId, string range, bool summaryOnly);
+        bool TryGetDashboardAnalytics(int roomId, string userId, string range, bool summaryOnly, out DashboardAnalyticsResponse? response);
+        void SetDashboardAnalytics(int roomId, string userId, string range, bool summaryOnly, DashboardAnalyticsResponse response, long? expectedEpoch = null);
     }
 }

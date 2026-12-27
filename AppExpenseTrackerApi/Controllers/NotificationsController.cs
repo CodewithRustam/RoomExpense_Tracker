@@ -3,7 +3,7 @@
     [Route("api/[controller]")]
     [ApiController]
     [Authorize]
-    public class NotificationsController : ControllerBase
+    public class NotificationsController : ApiControllerBase
     {
         private readonly INotificationServices _notificationServices;
 
@@ -12,42 +12,42 @@
             _notificationServices = notificationServices;
         }
 
-        [HttpGet("get-notifications")]
-        public async Task<IActionResult> GetNotifications()
+        [HttpGet]
+        public async Task<IActionResult> GetNotifications([FromQuery] int limit = 30, CancellationToken ct = default)
         {
-            var response = await _notificationServices.GetNotificationsAsync();
-            return response.Success ? Ok(response) : BadRequest(response);
+            var response = await _notificationServices.GetNotificationsAsync(limit, ct);
+            return FromResponse(response);
         }
 
-        [HttpPut("mark-all-read")]
-        public async Task<IActionResult> MarkAllRead()
+        [HttpPut("read-all")]
+        public async Task<IActionResult> MarkAllRead(CancellationToken ct = default)
         {
-            var response = await _notificationServices.MarkAllReadAsync();
-            return response.Success ? Ok(response) : BadRequest(response);
+            var response = await _notificationServices.MarkAllReadAsync(ct);
+            return FromResponse(response);
         }
 
-        [HttpDelete("clear-all")]
-        public async Task<IActionResult> ClearAll()
+        [HttpDelete]
+        public async Task<IActionResult> ClearAll(CancellationToken ct = default)
         {
-            var response = await _notificationServices.ClearAllAsync();
-            return response.Success ? Ok(response) : BadRequest(response);
+            var response = await _notificationServices.ClearAllAsync(ct);
+            return FromResponse(response);
         }
 
-        [HttpDelete("delete-notification/{notificationId}")]
-        public async Task<IActionResult> DeleteNotification(int notificationId)
+        [HttpDelete("{id:int}")]
+        public async Task<IActionResult> DeleteNotification(int id)
         {
-            var response = await _notificationServices.DeleteNotificationAsync(notificationId);
-            return response.Success ? Ok(response) : BadRequest(response);
+            var response = await _notificationServices.DeleteNotificationAsync(id);
+            return FromResponse(response);
         }
 
-        [HttpPost("app-register")]
+        [HttpPost("device")]
         public async Task<IActionResult> RegisterDevice([FromBody] DeviceTokenModel model)
         {
             if (model == null || string.IsNullOrWhiteSpace(model.DeviceToken))
                 return BadRequest(ApiResponse.Fail("Device token is required."));
 
             var response = await _notificationServices.RegisterDeviceAsync(model.DeviceToken);
-            return response.Success ? Ok(response) : BadRequest(response);
+            return FromResponse(response);
         }
     }
 }

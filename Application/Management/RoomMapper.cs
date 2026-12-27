@@ -67,24 +67,5 @@
                 };
             }).ToList();
         }
-
-        public RoomDetailsViewModel? MapToRoomDetailsViewModel(Room? room, string? month, bool isFromSettled)
-        {
-            if (room == null) return null;
-
-            var months = room.Expenses
-                .Select(e => e.Date.ToString("yyyy-MM"))
-                .Distinct()
-                .OrderByDescending(m => m)
-                .ToList();
-
-            return new RoomDetailsViewModel
-            {
-                Room = room,
-                AvailableMonths = months,
-                SelectedMonth = month ?? months.FirstOrDefault(),
-                IsFromSettled = isFromSettled
-            };
-        }
     }
 }

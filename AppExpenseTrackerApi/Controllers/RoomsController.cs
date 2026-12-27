@@ -1,111 +1,74 @@
-namespace ExpenseTracker.Controllers
+namespace AppExpenseTrackerApi.Controllers
 {
     [ApiController]
     [Route("api/[controller]")]
     [Authorize]
-    public class RoomsController : ControllerBase
+    public class RoomsController : ApiControllerBase
     {
         private readonly IRoomServices _roomServices;
-        private readonly ILogger<RoomsController> _logger;
 
-        public RoomsController(IRoomServices roomServices, ILogger<RoomsController> logger)
+        public RoomsController(IRoomServices roomServices)
         {
             _roomServices = roomServices;
-            _logger = logger;
         }
 
-        [HttpGet("get-rooms")]
-        public async Task<IActionResult> GetRooms()
+        [HttpGet]
+        public async Task<IActionResult> GetRooms(CancellationToken ct = default)
         {
-            var rooms = await _roomServices.GetRoomsForCurrentUser();
-            var response = ApiResponse<List<RoomResponse>>.SuccessRes(rooms, "Rooms retrieved successfully.");
-
-            return Ok(response);
+            var rooms = await _roomServices.GetRoomsForCurrentUser(ct);
+            return Ok(ApiResponse<List<RoomResponse>>.SuccessRes(rooms, "Rooms retrieved successfully."));
         }
 
-        [HttpPost("create")]
+        [HttpPost]
         public async Task<IActionResult> Create([FromBody] RoomViewModel viewModel)
         {
             if (!ModelState.IsValid)
                 return BadRequest(ApiResponse.Fail("Invalid room data."));
 
             var response = await _roomServices.CreateRoomAsync(viewModel);
-
-            if (!response.Success)
-                return BadRequest(response);
-
-            return Ok(response);
+            return FromResponse(response);
         }
 
-        [HttpGet("details/{id}")]
-        public async Task<IActionResult> Details(int id, [FromQuery] string? month)
+        [HttpPut("{roomId:int}")]
+        public async Task<IActionResult> Rename(int roomId, [FromBody] UpdateRoomRequest request, CancellationToken ct = default)
         {
-            var roomDetails = await _roomServices.GetRoomDetails(id, month, false);
+            if (!ModelState.IsValid)
+                return BadRequest(ApiResponse.Fail("Invalid room name."));
 
-            if (roomDetails == null)
-                return NotFound(ApiResponse.Fail("Room not found."));
-
-            return Ok(ApiResponse<RoomDetailsViewModel>.SuccessRes(roomDetails, "Room details retrieved successfully."));
+            var response = await _roomServices.UpdateRoomNameAsync(roomId, request.Name, ct);
+            return FromResponse(response);
         }
-        [HttpPost("add-member")]
-        public async Task<IActionResult> AddMember([FromBody] AddMemberViewModel viewModel)
+
+        [HttpPost("{roomId:int}/leave")]
+        public async Task<IActionResult> Leave(int roomId, CancellationToken ct = default)
+        {
+            var response = await _roomServices.LeaveRoomAsync(roomId, ct);
+            return FromResponse(response);
+        }
+
+        [HttpDelete("{roomId:int}")]
+        public async Task<IActionResult> DeleteGroup(int roomId)
+        {
+            var response = await _roomServices.DeleteRoomAsync(roomId);
+            return FromResponse(response);
+        }
+
+        [HttpPost("{roomId:int}/members")]
+        public async Task<IActionResult> AddMember(int roomId, [FromBody] AddMemberViewModel viewModel)
         {
             if (!ModelState.IsValid)
                 return BadRequest(ApiResponse.Fail("Invalid member data."));
 
+            viewModel.RoomId = roomId;
             var response = await _roomServices.AddMemberAsync(viewModel);
-
-            if (!response.Success)
-                return BadRequest(response);
-
-            return Ok(response);
+            return FromResponse(response);
         }
-        [HttpDelete("remove-member/{roomId}/{memberId}")]
+
+        [HttpDelete("{roomId:int}/members/{memberId:int}")]
         public async Task<IActionResult> RemoveMember(int roomId, int memberId)
         {
             var response = await _roomServices.RemoveMemberAsync(roomId, memberId);
-            if (!response.Success)
-                return BadRequest(response);
-
-            return Ok(response);
-        }
-
-        [HttpDelete("delete/{roomId}")]
-        public async Task<IActionResult> DeleteGroup(int roomId)
-        {
-            var response = await _roomServices.DeleteRoomAsync(roomId);
-            if (!response.Success)
-                return BadRequest(response);
-
-            return Ok(response);
-        }
-
-        [AllowAnonymous]
-        [HttpGet("invitation/{token}")]
-        public async Task<IActionResult> GetInvitation(string token)
-        {
-            var response = await _roomServices.GetInvitationDetailsAsync(token);
-            if (!response.Success)
-                return NotFound(response);
-
-            return Ok(response);
-        }
-
-        [HttpPost("accept-invitation")]
-        public async Task<IActionResult> AcceptInvitation([FromBody] AcceptInvitationRequest request)
-        {
-            if (!ModelState.IsValid || string.IsNullOrWhiteSpace(request?.Token))
-                return BadRequest(ApiResponse.Fail("Invalid invitation request."));
-
-            var userId = User.FindFirstValue("uid") ?? User.FindFirstValue(ClaimTypes.NameIdentifier);
-            if (string.IsNullOrEmpty(userId))
-                return Unauthorized(ApiResponse.Fail("You must be logged in to accept this invitation."));
-
-            var response = await _roomServices.AcceptInvitationAsync(request.Token, userId);
-            if (!response.Success)
-                return BadRequest(response);
-
-            return Ok(response);
+            return FromResponse(response);
         }
     }
 }
