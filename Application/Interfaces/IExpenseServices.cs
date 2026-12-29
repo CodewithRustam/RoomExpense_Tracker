@@ -6,7 +6,7 @@
         Task<ApiResponse> UpdateExpenses(ExpenseViewModel expenseViewModel);
         Task<ApiResponse> GetRoomExpensesForApi(int roomId, string? selectedMonth, bool includeRoomInfo = true, int? page = null, int? pageSize = null, CancellationToken ct = default);
         Task<ApiResponse> GetUserExpensesForApi(string month, CancellationToken ct = default);
-        Task<ApiResponse> GetMonthlyExpensesTrend(int roomId, string month, CancellationToken ct = default);
+        Task<ApiResponse> GetMonthlyExpensesTrend(int roomId, string? month, CancellationToken ct = default);
         Task<ApiResponse> GetSettlementDetails(int roomId, int memberId, string month, CancellationToken ct = default);
         Task<IReadOnlyList<string>> GetExpenseMonthsByUserId(CancellationToken ct = default);
         Task<ApiResponse> DeleteExpense(int expenseId);

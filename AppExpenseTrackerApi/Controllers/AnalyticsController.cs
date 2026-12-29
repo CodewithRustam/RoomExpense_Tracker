@@ -20,7 +20,7 @@ namespace AppExpenseTrackerApi.Controllers
         }
 
         [HttpGet("monthly")]
-        public async Task<IActionResult> GetMonthly([FromQuery] int roomId, [FromQuery] string month, CancellationToken ct = default)
+        public async Task<IActionResult> GetMonthly([FromQuery] int roomId, [FromQuery] string? month = null, CancellationToken ct = default)
         {
             var response = await _expenseServices.GetMonthlyExpensesTrend(roomId, month, ct);
             return FromResponse(response);

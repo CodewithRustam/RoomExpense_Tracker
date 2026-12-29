@@ -296,13 +296,39 @@ namespace Services.Management
                 ExpenseMessages.SuccessFetch);
         }
 
-        public async Task<ApiResponse> GetMonthlyExpensesTrend(int roomId, string month, CancellationToken ct = default)
+        public async Task<ApiResponse> GetMonthlyExpensesTrend(int roomId, string? month, CancellationToken ct = default)
         {
-            if (!await IsCurrentUserMemberOfRoomAsync(roomId, ct))
+            string? userId = _currentUser.UserId;
+            var membership = await _memberRepo.GetMembershipByRoomAndUserAsync(roomId, userId, ct);
+            if (membership == null)
                 return ApiResponse.Fail(ExpenseMessages.MemberNotFound);
 
-            if (!DateTimeParser.ParseMonthYear(month, out var targetMonth))
+            DateTime? maxMonthExclusive = membership.LeftDate.HasValue
+                ? new DateTime(membership.LeftDate.Value.Year, membership.LeftDate.Value.Month, 1).AddMonths(1)
+                : null;
+
+            DateTime targetMonth;
+            if (string.IsNullOrWhiteSpace(month))
+            {
+                DateTime latest = await _expenseRepo.GetLatestExpenseDateAsync(roomId, maxMonthExclusive, ct)
+                    ?? (membership.LeftDate ?? DateTimeProvider.NowIST);
+                targetMonth = new DateTime(latest.Year, latest.Month, 1);
+            }
+            else if (!DateTimeParser.ParseMonthYear(month, out targetMonth))
+            {
                 return ApiResponse.Fail(ExpenseMessages.InvalidMonthFormat);
+            }
+
+            if (maxMonthExclusive.HasValue && targetMonth >= maxMonthExclusive.Value)
+            {
+                return ApiResponse<MonthlyExpensesTrendResponse>.SuccessRes(new MonthlyExpensesTrendResponse
+                {
+                    Months = new List<string> { targetMonth.ToString("MMMM yyyy") },
+                    Members = new List<MemberExpenses>(),
+                    CategoryExpenses = new List<CategoryMonthlyExpense>(),
+                    TopSpends = new List<TopSpend>()
+                }, ExpenseMessages.SuccessFetch);
+            }
 
             if (_cacheService.TryGetMonthlyTrend(roomId, targetMonth, out var cachedResponse))
                 return ApiResponse<MonthlyExpensesTrendResponse>.SuccessRes(cachedResponse!, ExpenseMessages.SuccessFetch);
