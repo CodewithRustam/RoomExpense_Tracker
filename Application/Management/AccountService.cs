@@ -188,7 +188,9 @@ namespace Services.Management
                     {
                         var roomUsers = await _memberRepo.GetActiveMemberApplicationUserIdsAsync(roomId);
                         foreach (var uid in roomUsers) affectedUserIds.Add(uid);
-                        _expenseCacheService.ClearCachesOnRoomDeleted(roomId, affectedUserIds, Array.Empty<DateTime>());
+                        var months = (await _expenseRepo.GetDistinctExpenseMonthsAsync(roomId))
+                            .Append(DateTimeProvider.NowIST);
+                        _expenseCacheService.ClearCachesOnRoomDeleted(roomId, affectedUserIds, months);
                     }
 
                     _roomCacheService.ClearRoomsCache(affectedUserIds);

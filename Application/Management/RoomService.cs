@@ -260,7 +260,8 @@ namespace Services.Management
                 await _uow.SaveAsync();
                 await _uow.CommitTransactionAsync();
 
-                _cacheService.ClearRoomsCache(
+                await InvalidateRoomAndLedgerCachesAsync(
+                    room.RoomId,
                     room.Members
                         .Select(m => m.ApplicationUserId)
                         .Append(addedExistingUserId)
@@ -322,7 +323,7 @@ namespace Services.Management
                 .Where(m => !m.IsDeleted)
                 .Select(m => m.ApplicationUserId)
                 .Append(currentUserId);
-            _expenseCacheService.ClearCachesOnRoomDeleted(roomId, affectedUserIds, Array.Empty<DateTime>());
+            await InvalidateRoomAndLedgerCachesAsync(roomId, affectedUserIds);
 
             return ApiResponse<object>.SuccessRes(new { roomId = room.RoomId, name = room.Name }, "Room renamed successfully.");
         }
@@ -390,10 +391,9 @@ namespace Services.Management
                 await _uow.CommitTransactionAsync();
 
                 var affectedUserIds = await _memberRepository.GetActiveMemberApplicationUserIdsAsync(roomId);
-                _expenseCacheService.ClearCachesOnRoomDeleted(
+                await InvalidateRoomAndLedgerCachesAsync(
                     roomId,
-                    affectedUserIds.Append(membership.ApplicationUserId).Append(actorUserId),
-                    Array.Empty<DateTime>());
+                    affectedUserIds.Append(membership.ApplicationUserId).Append(actorUserId));
 
                 return ApiResponse.SuccessRes(successMessage);
             }
@@ -547,7 +547,8 @@ namespace Services.Management
 
             await _uow.SaveAsync();
 
-            _cacheService.ClearRoomsCache(
+            await InvalidateRoomAndLedgerCachesAsync(
+                invitation.RoomId,
                 invitation.Room.Members
                     .Select(m => m.ApplicationUserId)
                     .Append(invitedUserId)
@@ -675,7 +676,8 @@ namespace Services.Management
                 await _uow.SaveAsync();
                 await _uow.CommitTransactionAsync();
 
-                _cacheService.ClearRoomsCache(
+                await InvalidateRoomAndLedgerCachesAsync(
+                    invitation.RoomId,
                     invitation.Room.Members
                         .Select(m => m.ApplicationUserId)
                         .Append(currentUserId));
@@ -749,6 +751,14 @@ namespace Services.Management
                 Serilog.Log.Error(ex, "An error occurred while deleting room {RoomId}", roomId);
                 return ApiResponse.Fail("An error occurred while deleting the room.");
             }
+        }
+
+        private async Task InvalidateRoomAndLedgerCachesAsync(int roomId, IEnumerable<string?> affectedUserIds)
+        {
+            var affectedMonths = (await _expenseRepository.GetDistinctExpenseMonthsAsync(roomId))
+                .Append(DateTimeProvider.NowIST);
+
+            _expenseCacheService.ClearCachesOnRoomDeleted(roomId, affectedUserIds, affectedMonths);
         }
 
         private async Task<bool> TrySendInvitationEmailAsync(
