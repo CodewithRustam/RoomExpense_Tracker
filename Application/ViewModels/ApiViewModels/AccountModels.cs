@@ -4,6 +4,9 @@ namespace Services.ViewModels.ApiViewModels
     {
         public string Id { get; set; } = string.Empty;
         public string UserName { get; set; } = string.Empty;
+        public string FirstName { get; set; } = string.Empty;
+        public string? LastName { get; set; }
+        public string FullName { get; set; } = string.Empty;
         public string Email { get; set; } = string.Empty;
         public string? PhoneNumber { get; set; }
         public bool EmailConfirmed { get; set; }
@@ -13,9 +16,15 @@ namespace Services.ViewModels.ApiViewModels
 
     public class UpdateProfileRequest
     {
-        [Required(ErrorMessage = "Username is required.")]
-        [StringLength(50, MinimumLength = 2, ErrorMessage = "Username must be between 2 and 50 characters.")]
-        public string UserName { get; set; } = string.Empty;
+        [StringLength(50, ErrorMessage = "First name cannot exceed 50 characters.")]
+        public string? FirstName { get; set; }
+
+        [StringLength(50, ErrorMessage = "Last name cannot exceed 50 characters.")]
+        public string? LastName { get; set; }
+
+        // Legacy fallback only; login UserName is not changed during profile updates
+        [StringLength(50, ErrorMessage = "Display name cannot exceed 50 characters.")]
+        public string? UserName { get; set; }
 
         [RegularExpression(@"^(\d{10})?$", ErrorMessage = "Mobile number must be exactly 10 digits.")]
         [StringLength(10, ErrorMessage = "Mobile number cannot exceed 10 digits.")]

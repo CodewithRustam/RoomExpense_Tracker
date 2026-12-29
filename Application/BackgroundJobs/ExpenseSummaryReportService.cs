@@ -211,7 +211,7 @@ namespace Services.BackgroundJobs
                     {
                         col.Spacing(10);
 
-                        col.Item().Text($"User: {user.UserName}");
+                        col.Item().Text($"User: {user.DisplayName}");
                         col.Item().Text($"Email: {user.Email!.ToLower()}@gmail.com");
 
                         foreach (var roomGroup in expensesByRoom)

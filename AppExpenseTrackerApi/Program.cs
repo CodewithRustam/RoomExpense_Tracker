@@ -410,6 +410,16 @@ namespace AppExpenseTrackerApi
                             );
                             CREATE UNIQUE INDEX [IX_UserDevices_DeviceToken] ON [UserDevices] ([DeviceToken]);
                             CREATE INDEX [IX_UserDevices_UserId] ON [UserDevices] ([UserId]);
+                        END
+
+                        IF COL_LENGTH('[AspNetUsers]', 'FirstName') IS NULL
+                        BEGIN
+                            ALTER TABLE [AspNetUsers] ADD [FirstName] NVARCHAR(50) NULL;
+                        END
+
+                        IF COL_LENGTH('[AspNetUsers]', 'LastName') IS NULL
+                        BEGIN
+                            ALTER TABLE [AspNetUsers] ADD [LastName] NVARCHAR(50) NULL;
                         END";
                     sqlCmd.ExecuteNonQuery();
 
@@ -435,6 +445,22 @@ namespace AppExpenseTrackerApi
                             WHERE NOT EXISTS (
                                 SELECT 1 FROM [UserDevices] ud WHERE ud.[DeviceToken] = dt.[Token]
                             );
+                        END
+
+                        IF COL_LENGTH('[AspNetUsers]', 'FirstName') IS NOT NULL
+                        BEGIN
+                            UPDATE [AspNetUsers]
+                            SET [FirstName] = LEFT([UserName], 50)
+                            WHERE [FirstName] IS NULL
+                              AND [UserName] IS NOT NULL
+                              AND [UserName] NOT LIKE 'deleted_%';
+                        END
+
+                        IF OBJECT_ID('[__EFMigrationsHistory]', 'U') IS NOT NULL
+                           AND NOT EXISTS (SELECT 1 FROM [__EFMigrationsHistory] WHERE [MigrationId] = '20261229201646_AddUserFirstLastName')
+                        BEGIN
+                            INSERT INTO [__EFMigrationsHistory] ([MigrationId], [ProductVersion])
+                            VALUES ('20261229201646_AddUserFirstLastName', '8.0.19');
                         END";
                     backfillCmd.ExecuteNonQuery();
                 }

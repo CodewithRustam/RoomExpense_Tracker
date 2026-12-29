@@ -127,11 +127,19 @@ namespace Services.Management
             if (user == null || await _userManager.IsLockedOutAsync(user))
                 return ApiResponse<UpdateProfileResponse>.Fail(null, "User not found.");
 
-            string trimmedName = request.UserName.Trim();
-            if (string.IsNullOrWhiteSpace(trimmedName))
-                return ApiResponse<UpdateProfileResponse>.Fail(null, "Username is required.");
+            string? requestedFirst = !string.IsNullOrWhiteSpace(request.FirstName)
+                ? request.FirstName.Trim()
+                : request.UserName?.Trim();
+            if (string.IsNullOrWhiteSpace(requestedFirst))
+                return ApiResponse<UpdateProfileResponse>.Fail(null, "First name is required.");
 
-            bool nameChanged = !string.Equals(user.UserName, trimmedName, StringComparison.Ordinal);
+            string? requestedLast = string.IsNullOrWhiteSpace(request.LastName) ? null : request.LastName.Trim();
+            if (requestedFirst.Length > 50 || (requestedLast?.Length ?? 0) > 50)
+                return ApiResponse<UpdateProfileResponse>.Fail(null, "First and last name cannot exceed 50 characters.");
+
+            bool nameChanged =
+                !string.Equals(user.FirstName ?? string.Empty, requestedFirst, StringComparison.Ordinal) ||
+                !string.Equals(user.LastName ?? string.Empty, requestedLast ?? string.Empty, StringComparison.Ordinal);
             string? normalizedPhone = string.IsNullOrWhiteSpace(request.PhoneNumber) ? null : request.PhoneNumber.Trim();
             bool phoneChanged = !string.Equals(user.PhoneNumber, normalizedPhone, StringComparison.Ordinal);
 
@@ -146,15 +154,9 @@ namespace Services.Management
                     "No changes detected.");
             }
 
-            if (nameChanged)
-            {
-                var conflict = await _userManager.FindByNameAsync(trimmedName);
-                if (conflict != null && conflict.Id != user.Id)
-                    return ApiResponse<UpdateProfileResponse>.Fail(null, "Username is already taken.");
-
-                user.UserName = trimmedName;
-            }
-
+            // Leave user.UserName strictly for login; update FirstName/LastName for display everywhere
+            user.FirstName = requestedFirst;
+            user.LastName = requestedLast;
             user.PhoneNumber = normalizedPhone;
             user.UpdatedDate = DateTimeProvider.NowIST;
             user.UpdatedBy = userId;
@@ -168,12 +170,13 @@ namespace Services.Management
 
             if (nameChanged)
             {
+                string updatedDisplayName = user.DisplayName;
                 var memberships = await _memberRepo.GetTrackedMembersByUserIdAsync(userId, ct);
                 var touchedRoomIds = new HashSet<int>();
 
                 foreach (var member in memberships.Where(m => !m.IsDeleted))
                 {
-                    member.Name = trimmedName;
+                    member.Name = updatedDisplayName;
                     member.UpdatedDate = DateTimeProvider.NowIST;
                     member.UpdatedByUserId = userId;
                     touchedRoomIds.Add(member.RoomId);
@@ -277,6 +280,8 @@ namespace Services.Management
             // Anonymize and lock account instead of hard-deleting AspNetUsers (avoids cascade-deleting shared Rooms)
             string anonSuffix = Guid.NewGuid().ToString("N")[..12];
             user.UserName = $"deleted_{anonSuffix}";
+            user.FirstName = "Deleted";
+            user.LastName = "User";
             user.Email = $"deleted_{user.Id}@deleted.local";
             user.EmailConfirmed = false;
             user.PhoneNumber = null;
@@ -333,6 +338,9 @@ namespace Services.Management
         {
             Id = user.Id,
             UserName = user.UserName ?? string.Empty,
+            FirstName = user.FirstName ?? string.Empty,
+            LastName = user.LastName,
+            FullName = user.DisplayName,
             Email = user.Email ?? string.Empty,
             PhoneNumber = user.PhoneNumber,
             EmailConfirmed = user.EmailConfirmed,

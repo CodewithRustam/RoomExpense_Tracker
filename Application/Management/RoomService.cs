@@ -120,7 +120,7 @@ namespace Services.Management
                 {
                     RoomId = room.RoomId,
                     ApplicationUserId = currentUserId,
-                    Name = creatorUser?.UserName,
+                    Name = creatorUser?.DisplayName,
                     Email = creatorUser?.Email,
                     IsPending = false,
                     JoinedDate = DateTimeProvider.NowIST,
@@ -177,7 +177,7 @@ namespace Services.Management
 
                 _cacheService.ClearRoomsCache(affectedUserIds);
 
-                var inviterName = creatorUser?.UserName ?? "A friend";
+                var inviterName = creatorUser?.DisplayName ?? "A friend";
                 foreach (var item in invitationsToSend)
                 {
                     await TrySendInvitationEmailAsync(inviterName, room.Name ?? "Room", item.Token, item.Email, item.Name);
@@ -209,7 +209,7 @@ namespace Services.Management
                 return ApiResponse.Fail("You are not authorized to add members to this room.");
 
             var inviterUser = await _userManager.FindByIdAsync(currentUserId);
-            var inviterName = inviterUser?.UserName ?? "A friend";
+            var inviterName = inviterUser?.DisplayName ?? "A friend";
 
             var normalizedEmail = emailValidation.NormalizedEmail;
             var existingMember = room.Members.FirstOrDefault(m =>
@@ -519,7 +519,7 @@ namespace Services.Management
             await _uow.SaveAsync();
 
             var inviterUser = await _userManager.FindByIdAsync(currentUserId);
-            string inviterName = inviterUser?.UserName ?? "A friend";
+            string inviterName = inviterUser?.DisplayName ?? "A friend";
 
             bool sent = await TrySendInvitationEmailAsync(
                 inviterName,
@@ -603,9 +603,9 @@ namespace Services.Management
             foreach (var creatorId in creatorIds)
             {
                 var u = await _userManager.FindByIdAsync(creatorId!);
-                if (u != null && !string.IsNullOrEmpty(u.UserName))
+                if (u != null && !string.IsNullOrEmpty(u.DisplayName))
                 {
-                    inviterNames[creatorId!] = u.UserName;
+                    inviterNames[creatorId!] = u.DisplayName;
                 }
             }
 
@@ -621,7 +621,7 @@ namespace Services.Management
 
                 string inviterName = !string.IsNullOrEmpty(i.CreatedByUserId) && inviterNames.TryGetValue(i.CreatedByUserId, out var name)
                     ? name
-                    : (i.Room?.CreatedByUser?.UserName ?? "A friend");
+                    : (i.Room?.CreatedByUser?.DisplayName ?? "A friend");
 
                 return new RoomInvitationItemResponse
                 {
@@ -681,7 +681,7 @@ namespace Services.Management
                     member.Email = currentUser.Email ?? normalizedEmail;
                     if (string.IsNullOrEmpty(member.Name) || member.Name == "Friend")
                     {
-                        member.Name = currentUser.UserName ?? invitation.InvitedName;
+                        member.Name = !string.IsNullOrWhiteSpace(currentUser.DisplayName) ? currentUser.DisplayName : invitation.InvitedName;
                     }
                     member.IsPending = false;
                     member.LeftDate = null;
@@ -695,7 +695,7 @@ namespace Services.Management
                     {
                         RoomId = invitation.RoomId,
                         ApplicationUserId = currentUserId,
-                        Name = currentUser.UserName ?? invitation.InvitedName,
+                        Name = !string.IsNullOrWhiteSpace(currentUser.DisplayName) ? currentUser.DisplayName : invitation.InvitedName,
                         Email = currentUser.Email ?? normalizedEmail,
                         IsPending = false,
                         JoinedDate = DateTimeProvider.NowIST,

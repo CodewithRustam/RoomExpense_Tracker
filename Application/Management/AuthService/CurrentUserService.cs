@@ -17,5 +17,9 @@
 
         public string? UserName =>
            _httpContextAccessor.HttpContext?.User?.FindFirstValue(ClaimTypes.Name);
+
+        public string? DisplayName =>
+            _httpContextAccessor.HttpContext?.User?.FindFirstValue("full_name")
+            ?? UserName;
     }
 }

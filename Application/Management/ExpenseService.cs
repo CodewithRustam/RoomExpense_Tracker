@@ -88,7 +88,7 @@ namespace Services.Management
             }
 
             _cacheService.ClearCachesOnAddOrUpdate(model.RoomId, model.Date, roomMembers.Select(m => m.ApplicationUserId).Append(userId));
-            _notificationService.FireAndForgetExpenseNotification(expense, userId, _currentUser.UserName!);
+            _notificationService.FireAndForgetExpenseNotification(expense, userId, _currentUser.DisplayName ?? _currentUser.UserName ?? "Someone");
 
             return ApiResponse.SuccessRes(ExpenseMessages.SuccessAdd);
         }
@@ -161,7 +161,7 @@ namespace Services.Management
                 model.Date,
                 roomMembers.Select(m => m.ApplicationUserId).Append(_currentUser.UserId),
                 previousDate);
-            _notificationService.FireAndForgetExpenseNotification(existingExpense, _currentUser.UserId!, _currentUser.UserName!, isUpdate: true);
+            _notificationService.FireAndForgetExpenseNotification(existingExpense, _currentUser.UserId!, _currentUser.DisplayName ?? _currentUser.UserName ?? "Someone", isUpdate: true);
 
             return ApiResponse.SuccessRes(ExpenseMessages.SuccessUpdate);
         }

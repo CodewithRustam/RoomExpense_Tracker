@@ -32,7 +32,7 @@ namespace Services.Management
                     if (receiverUser != null && !string.IsNullOrWhiteSpace(receiverUser.Email))
                     {
                         var (receiverSubject, receiverBody) = await _emailTemplateService.GetSettlementEmailAsync(
-                            receiverUser.UserName ?? "User",
+                            string.IsNullOrWhiteSpace(receiverUser.DisplayName) ? "User" : receiverUser.DisplayName,
                             $"{payerName} has settled ₹{amount:F2} with you for {monthFormatted}.",
                             "Settlement Received",
                             roomId,
@@ -44,7 +44,7 @@ namespace Services.Management
                     if (payerUser != null && !string.IsNullOrWhiteSpace(payerUser.Email))
                     {
                         var (payerSubject, payerBody) = await _emailTemplateService.GetSettlementEmailAsync(
-                            payerUser.UserName ?? "User",
+                            string.IsNullOrWhiteSpace(payerUser.DisplayName) ? "User" : payerUser.DisplayName,
                             $"You have successfully settled ₹{amount:F2} to {receiverName} for {monthFormatted}.",
                             "Settlement Paid",
                             roomId,

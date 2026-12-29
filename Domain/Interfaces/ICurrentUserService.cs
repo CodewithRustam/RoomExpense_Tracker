@@ -5,5 +5,6 @@ namespace Domain.Interfaces
         string? UserId { get; }
         string? Email { get; }
         string? UserName { get; }
+        string? DisplayName { get; }
     }
 }

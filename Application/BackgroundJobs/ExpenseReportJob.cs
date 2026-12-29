@@ -146,7 +146,7 @@ namespace Services.BackgroundJobs
                                 userCol.Item().Text(text =>
                                 {
                                     text.Span("User: ").SemiBold();
-                                    text.Span($"{user.UserName}");
+                                    text.Span($"{user.DisplayName}");
                                 });
                                 var userEmail = user.Email?.ToLower() ?? "N/A";
                                 userCol.Item().Text(text =>

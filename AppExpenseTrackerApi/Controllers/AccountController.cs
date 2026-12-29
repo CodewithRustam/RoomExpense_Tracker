@@ -105,9 +105,16 @@ namespace AppExpenseTrackerApi.Controllers
             if (existingUser != null)
                 return Conflict(ApiResponse.Fail("Email is already registered."));
 
+            string firstName = string.IsNullOrWhiteSpace(model.FirstName)
+                ? model.UserName!.Trim()
+                : model.FirstName.Trim();
+            string? lastName = string.IsNullOrWhiteSpace(model.LastName) ? null : model.LastName.Trim();
+
             var user = new ApplicationUser
             {
-                UserName = model.UserName,
+                UserName = model.UserName!.Trim(),
+                FirstName = firstName,
+                LastName = lastName,
                 Email = emailValidation.NormalizedEmail
             };
 
@@ -167,7 +174,7 @@ namespace AppExpenseTrackerApi.Controllers
                 var baseUrl = _configuration["FrontendSettings:BaseUrl"] ?? "https://splitx-exp.netlify.app";
                 string resetUrl = $"{baseUrl}/reset/reset-password?code={shortCode}";
 
-                string memberName = string.IsNullOrEmpty(user.UserName) ? "User" : user.UserName;
+                string memberName = string.IsNullOrEmpty(user.DisplayName) ? "User" : user.DisplayName;
                 string body = await _emailTemplateService.GetPasswordResetEmailAsync(resetUrl, memberName);
 
                 await _emailSender.SendEmailAsync(user.Email, "Reset Your Password", body);
