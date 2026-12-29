@@ -164,9 +164,13 @@
         public Task<Member?> GetTrackedInvitationMemberAsync(int roomId, string currentUserId, string normalizedEmail)
         {
             return _context.Members
-                .FirstOrDefaultAsync(m => m.RoomId == roomId &&
+                .Where(m => m.RoomId == roomId &&
+                    (m.IsPending || m.LeftDate == null) &&
                     (m.ApplicationUserId == currentUserId ||
-                     (m.Email != null && m.Email.ToLower() == normalizedEmail)));
+                     (m.Email != null && m.Email.ToLower() == normalizedEmail)))
+                .OrderByDescending(m => m.IsPending)
+                .ThenByDescending(m => m.LeftDate == null)
+                .FirstOrDefaultAsync();
         }
 
         public async Task<IReadOnlyList<Member>> GetTrackedPendingMembersByEmailAsync(string normalizedEmail)

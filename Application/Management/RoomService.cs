@@ -195,7 +195,10 @@ namespace Services.Management
 
             var normalizedEmail = viewModel.Email.Trim().ToLowerInvariant();
             var existingMember = room.Members.FirstOrDefault(m =>
-                !m.IsDeleted && m.Email != null && m.Email.Equals(normalizedEmail, StringComparison.OrdinalIgnoreCase));
+                !m.IsDeleted
+                && (m.IsPending || m.LeftDate == null)
+                && m.Email != null
+                && m.Email.Equals(normalizedEmail, StringComparison.OrdinalIgnoreCase));
 
             if (existingMember != null && !existingMember.IsPending)
                 return ApiResponse.Fail("This user is already an active member of the room.");
@@ -229,6 +232,8 @@ namespace Services.Management
                 else
                 {
                     existingMember.Name = inviteeName;
+                    existingMember.IsPending = true;
+                    existingMember.LeftDate = null;
                     if (existingUser != null && string.IsNullOrEmpty(existingMember.ApplicationUserId))
                     {
                         existingMember.ApplicationUserId = existingUser.Id;
@@ -537,9 +542,14 @@ namespace Services.Management
                 && string.Equals(m.Email.Trim(), invitation.InvitedEmail.Trim(), StringComparison.OrdinalIgnoreCase));
 
             string? invitedUserId = pendingMember?.ApplicationUserId;
-            if (pendingMember != null && !await _memberRepository.HasFinancialRecordsAsync(invitation.RoomId, pendingMember.MemberId))
+            if (pendingMember != null)
             {
-                pendingMember.IsDeleted = true;
+                bool hasFinancialRecords = await _memberRepository.HasFinancialRecordsAsync(invitation.RoomId, pendingMember.MemberId);
+                if (!hasFinancialRecords)
+                {
+                    pendingMember.IsDeleted = true;
+                }
+
                 pendingMember.LeftDate = DateTimeProvider.NowIST;
                 pendingMember.UpdatedDate = DateTimeProvider.NowIST;
                 pendingMember.UpdatedByUserId = currentUserId;
@@ -649,6 +659,7 @@ namespace Services.Management
                         member.Name = currentUser.UserName ?? invitation.InvitedName;
                     }
                     member.IsPending = false;
+                    member.LeftDate = null;
                     member.JoinedDate = DateTimeProvider.NowIST;
                     member.UpdatedDate = DateTimeProvider.NowIST;
                     member.UpdatedByUserId = currentUserId;
