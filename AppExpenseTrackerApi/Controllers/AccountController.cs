@@ -14,6 +14,7 @@ namespace AppExpenseTrackerApi.Controllers
         private readonly IRoomServices _roomServices;
         private readonly IEmailTemplateService _emailTemplateService;
         private readonly IAccountService _accountService;
+        private readonly IEmailValidationService _emailValidationService;
 
         public AccountController(
             SignInManager<ApplicationUser> signInManager,
@@ -25,7 +26,8 @@ namespace AppExpenseTrackerApi.Controllers
             IRateLimitService rateLimitService,
             IRoomServices roomServices,
             IEmailTemplateService emailTemplateService,
-            IAccountService accountService)
+            IAccountService accountService,
+            IEmailValidationService emailValidationService)
         {
             _signInManager = signInManager;
             _userManager = userManager;
@@ -37,6 +39,7 @@ namespace AppExpenseTrackerApi.Controllers
             _roomServices = roomServices;
             _emailTemplateService = emailTemplateService;
             _accountService = accountService;
+            _emailValidationService = emailValidationService;
         }
 
         [HttpPost("login")]
@@ -94,14 +97,18 @@ namespace AppExpenseTrackerApi.Controllers
                 return StatusCode(StatusCodes.Status429TooManyRequests, ApiResponse.Fail("Too many registration attempts from this connection. Please try again in 5 minutes."));
             }
 
-            var existingUser = await _userManager.FindByEmailAsync(model.Email!);
+            var emailValidation = await _emailValidationService.ValidateEmailAsync(model.Email);
+            if (!emailValidation.IsValid)
+                return BadRequest(ApiResponse.Fail(emailValidation.ErrorMessage ?? "Please enter a valid email address."));
+
+            var existingUser = await _userManager.FindByEmailAsync(emailValidation.NormalizedEmail);
             if (existingUser != null)
                 return Conflict(ApiResponse.Fail("Email is already registered."));
 
             var user = new ApplicationUser
             {
                 UserName = model.UserName,
-                Email = model.Email
+                Email = emailValidation.NormalizedEmail
             };
 
             var result = await _userManager.CreateAsync(user, model.Password!);

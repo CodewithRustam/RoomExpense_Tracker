@@ -251,11 +251,7 @@ namespace Services.Management
             var startOfMonth = new DateTime(currentExpenseMonth.Year, currentExpenseMonth.Month, 1);
             var endOfMonth = startOfMonth.AddMonths(1);
 
-            var monthMembers = allMembers.Where(m =>
-                (m.JoinedDate.Date < endOfMonth.Date && (m.LeftDate == null || m.LeftDate.Value.Date >= startOfMonth.Date)) ||
-                expenses.Any(e => e.PayerId == m.MemberId || (e.Splits != null && e.Splits.Any(s => s.MemberId == m.MemberId))) ||
-                settlements.Any(s => s.MemberId == m.MemberId || s.PaidToMemberId == m.MemberId)
-            ).ToList();
+            var monthMembers = FilterMembersForMonth(allMembers, expenses, settlements, startOfMonth, endOfMonth);
 
             var mappedExpenses = _mapper.MapToExpenseDetailResponses(expenses, userId!, isSettled);
             if (membership.LeftDate.HasValue)
@@ -384,11 +380,7 @@ namespace Services.Management
             var startOfMonth = new DateTime(targetMonth.Year, targetMonth.Month, 1);
             var endOfMonth = startOfMonth.AddMonths(1);
 
-            var monthMembers = allMembers.Where(m =>
-                (m.JoinedDate.Date < endOfMonth.Date && (m.LeftDate == null || m.LeftDate.Value.Date >= startOfMonth.Date)) ||
-                expenses.Any(e => e.PayerId == m.MemberId || (e.Splits != null && e.Splits.Any(s => s.MemberId == m.MemberId))) ||
-                settlements.Any(s => s.MemberId == m.MemberId || s.PaidToMemberId == m.MemberId)
-            ).ToList();
+            var monthMembers = FilterMembersForMonth(allMembers, expenses, settlements, startOfMonth, endOfMonth);
 
             var memberSummaries = _calculatorService.CalculateMemberExpenseSummary(
                 expenses,
@@ -667,6 +659,21 @@ namespace Services.Management
                 .ToList();
         }
 
+        private static List<Member> FilterMembersForMonth(
+            IReadOnlyList<Member> allMembers,
+            IReadOnlyList<ExpenseRecordDto> expenses,
+            IReadOnlyList<Settlement> settlements,
+            DateTime startOfMonth,
+            DateTime endOfMonth)
+        {
+            return allMembers.Where(m =>
+                (!m.IsPending && m.JoinedDate.Date < endOfMonth.Date && (m.LeftDate == null || m.LeftDate.Value.Date >= startOfMonth.Date)) ||
+                (m.IsPending && m.LeftDate == null && m.JoinedDate.Date < endOfMonth.Date) ||
+                expenses.Any(e => e.PayerId == m.MemberId || (e.Splits != null && e.Splits.Any(s => s.MemberId == m.MemberId))) ||
+                settlements.Any(s => s.MemberId == m.MemberId || s.PaidToMemberId == m.MemberId)
+            ).ToList();
+        }
+
         private static List<Member> ResolveEligibleMembers(IReadOnlyList<Member> roomMembers, DateTime expenseDate)
         {
             var eligibleMembers = roomMembers.Where(m =>
@@ -803,11 +810,7 @@ namespace Services.Management
             var startOfMonth = new DateTime(targetMonth.Year, targetMonth.Month, 1);
             var endOfMonth = startOfMonth.AddMonths(1);
 
-            var monthMembers = allMembers.Where(m =>
-                (m.JoinedDate.Date < endOfMonth.Date && (m.LeftDate == null || m.LeftDate.Value.Date >= startOfMonth.Date)) ||
-                expenses.Any(e => e.PayerId == m.MemberId || (e.Splits != null && e.Splits.Any(s => s.MemberId == m.MemberId))) ||
-                settlements.Any(s => s.MemberId == m.MemberId || s.PaidToMemberId == m.MemberId)
-            ).ToList();
+            var monthMembers = FilterMembersForMonth(allMembers, expenses, settlements, startOfMonth, endOfMonth);
 
             var memberSummaries = _calculatorService.CalculateMemberExpenseSummary(
                 expenses,

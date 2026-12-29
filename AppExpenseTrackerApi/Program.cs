@@ -187,8 +187,9 @@ namespace AppExpenseTrackerApi
                 // 4. Rate Limiter (Singleton for memory state)
                 builder.Services.AddSingleton<IRateLimitService, RateLimitService>();
 
-                // 5. Email Template Service (Singleton Lazy Pattern)
+                // 5. Email Template & Validation Services (Singletons)
                 builder.Services.AddSingleton<IEmailTemplateService, EmailTemplateService>();
+                builder.Services.AddSingleton<IEmailValidationService, EmailValidationService>();
 
                 // 5. Core Business Services (Scoped)
                 builder.Services.AddScoped<IRoomServices, RoomService>();

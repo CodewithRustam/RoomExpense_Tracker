@@ -16,6 +16,7 @@ namespace Services.Management
         private readonly IEmailSender _emailSender;
         private readonly IConfiguration _configuration;
         private readonly IEmailTemplateService _emailTemplateService;
+        private readonly IEmailValidationService _emailValidationService;
 
         public RoomService(
             IUnitOfWork uow,
@@ -30,7 +31,8 @@ namespace Services.Management
             IExpenseCacheService expenseCacheService,
             IEmailSender emailSender,
             IConfiguration configuration,
-            IEmailTemplateService emailTemplateService)
+            IEmailTemplateService emailTemplateService,
+            IEmailValidationService emailValidationService)
         {
             _uow = uow;
             _roomRepository = roomRepository;
@@ -45,6 +47,7 @@ namespace Services.Management
             _emailSender = emailSender;
             _configuration = configuration;
             _emailTemplateService = emailTemplateService;
+            _emailValidationService = emailValidationService;
         }
 
         public async Task<List<RoomResponse>> GetRoomsForCurrentUser(CancellationToken ct = default)
@@ -76,6 +79,24 @@ namespace Services.Management
             if (await _roomRepository.UserHasRoomWithNameAsync(viewModel.Name, currentUserId))
             {
                 return ApiResponse.Fail("You are already a member of a group with this name.");
+            }
+
+            var validatedInvitees = new List<(string Email, string Name)>();
+            if (viewModel.Members != null)
+            {
+                foreach (var invitee in viewModel.Members)
+                {
+                    if (string.IsNullOrWhiteSpace(invitee.Email)) continue;
+
+                    var emailValidation = await _emailValidationService.ValidateEmailAsync(invitee.Email);
+                    if (!emailValidation.IsValid)
+                    {
+                        return ApiResponse<int>.Fail(0, emailValidation.ErrorMessage ?? "Please enter a valid member email address.");
+                    }
+
+                    string inviteeName = string.IsNullOrWhiteSpace(invitee.Name) ? "Friend" : invitee.Name.Trim();
+                    validatedInvitees.Add((emailValidation.NormalizedEmail, inviteeName));
+                }
             }
 
             await _uow.BeginTransactionAsync();
@@ -112,14 +133,10 @@ namespace Services.Management
                 var invitationsToSend = new List<(string Email, string Name, string Token)>();
                 var affectedUserIds = new List<string?> { currentUserId };
 
-                if (viewModel.Members != null && viewModel.Members.Any())
+                if (validatedInvitees.Count > 0)
                 {
-                    foreach (var invitee in viewModel.Members)
+                    foreach (var (normalizedEmail, inviteeName) in validatedInvitees)
                     {
-                        if (string.IsNullOrWhiteSpace(invitee.Email)) continue;
-
-                        var normalizedEmail = invitee.Email.Trim().ToLowerInvariant();
-                        var inviteeName = string.IsNullOrWhiteSpace(invitee.Name) ? "Friend" : invitee.Name.Trim();
                         var existingUser = await _userManager.FindByEmailAsync(normalizedEmail);
                         if (existingUser != null)
                         {
@@ -180,8 +197,9 @@ namespace Services.Management
         {
             string currentUserId = _currentUser.UserId!;
 
-            if (string.IsNullOrWhiteSpace(viewModel.Email))
-                return ApiResponse.Fail("Email is required.");
+            var emailValidation = await _emailValidationService.ValidateEmailAsync(viewModel.Email);
+            if (!emailValidation.IsValid)
+                return ApiResponse.Fail(emailValidation.ErrorMessage ?? "Please enter a valid email address.");
 
             var room = await _roomRepository.GetTrackedRoomWithMembersAsync(viewModel.RoomId);
             if (room == null)
@@ -193,7 +211,7 @@ namespace Services.Management
             var inviterUser = await _userManager.FindByIdAsync(currentUserId);
             var inviterName = inviterUser?.UserName ?? "A friend";
 
-            var normalizedEmail = viewModel.Email.Trim().ToLowerInvariant();
+            var normalizedEmail = emailValidation.NormalizedEmail;
             var existingMember = room.Members.FirstOrDefault(m =>
                 !m.IsDeleted
                 && (m.IsPending || m.LeftDate == null)
@@ -469,7 +487,7 @@ namespace Services.Management
                 return ApiResponse<List<RoomInvitationItemResponse>>.Fail(null, "You are not authorized to view invitations for this room.");
 
             var invites = await _invitationRepository.GetInvitationsByRoomIdAsync(roomId, ct);
-            var items = await MapInvitationItemsAsync(invites, includeToken: false, DateTimeProvider.NowIST);
+            var items = await MapInvitationItemsAsync(invites, includeToken: false, DateTimeProvider.NowIST, includePendingToken: true);
 
             return ApiResponse<List<RoomInvitationItemResponse>>.SuccessRes(items, "Room invitations retrieved successfully.");
         }
@@ -510,9 +528,11 @@ namespace Services.Management
                 invitation.InvitedEmail,
                 invitation.InvitedName);
 
-            return sent
-                ? ApiResponse.SuccessRes("Invitation resent successfully.")
-                : ApiResponse.SuccessRes("Invitation renewed, but could not send email notification.");
+            string message = sent
+                ? "Invitation resent successfully."
+                : "Invitation renewed, but could not send email notification.";
+
+            return ApiResponse<object>.SuccessRes(new { token = invitation.Token }, message);
         }
 
         public async Task<ApiResponse> RevokeInvitationAsync(int invitationId, CancellationToken ct = default)
@@ -570,7 +590,8 @@ namespace Services.Management
         private async Task<List<RoomInvitationItemResponse>> MapInvitationItemsAsync(
             IReadOnlyList<RoomInvitation> invites,
             bool includeToken,
-            DateTime nowIst)
+            DateTime nowIst,
+            bool includePendingToken = false)
         {
             var inviterNames = new Dictionary<string, string>();
             var creatorIds = invites
@@ -590,9 +611,13 @@ namespace Services.Management
 
             return invites.Select(i =>
             {
-                string statusText = i.Status == InvitationStatus.Pending && i.ExpiresAt < nowIst
+                bool isExpired = i.Status == InvitationStatus.Pending && i.ExpiresAt < nowIst;
+                string statusText = isExpired
                     ? InvitationStatus.Expired.ToString()
                     : i.Status.ToString();
+
+                bool exposeToken = includeToken
+                    || (includePendingToken && i.Status == InvitationStatus.Pending && !isExpired);
 
                 string inviterName = !string.IsNullOrEmpty(i.CreatedByUserId) && inviterNames.TryGetValue(i.CreatedByUserId, out var name)
                     ? name
@@ -605,7 +630,7 @@ namespace Services.Management
                     RoomName = i.Room?.Name ?? "Unnamed Room",
                     InvitedEmail = i.InvitedEmail,
                     InvitedName = i.InvitedName,
-                    Token = includeToken ? i.Token : null,
+                    Token = exposeToken ? i.Token : null,
                     Status = statusText,
                     ExpiresAt = i.ExpiresAt,
                     AcceptedAt = i.AcceptedAt,

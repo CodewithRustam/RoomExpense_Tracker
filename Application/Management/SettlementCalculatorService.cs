@@ -129,6 +129,7 @@ namespace Services.Management
                 decimal netBalance = (totalMemberExpense + amountPaid) - amountReceived - memberOwedShare;
 
                 bool isSettled = Math.Abs(netBalance) < 0.5m;
+                bool isPendingInvite = member.IsPending && member.LeftDate == null;
 
                 summaries.Add(new MemberExpenseSummary
                 {
@@ -136,14 +137,14 @@ namespace Services.Management
                     MemberName = member.Name ?? "Member",
                     JoinedDate = member.JoinedDate,
                     LeftDate = member.LeftDate,
-                    IsPending = member.IsPending,
+                    IsPending = isPendingInvite,
                     TotalMemberExpense = totalMemberExpense,
                     AmountPaid = amountPaid,
                     AmountReceived = amountReceived,
-                    NetBalance = member.IsPending ? 0 : (isSettled ? 0 : netBalance),
-                    BadgeText = member.IsPending ? "Pending" : (isSettled ? "Settled up" : (netBalance > 0 ? "Owed" : "Owe")),
-                    BadgeAmount = (member.IsPending || isSettled) ? 0 : Math.Abs(netBalance),
-                    IsSettleShow = !member.IsPending && member.ApplicationUserId == currentUserId
+                    NetBalance = isPendingInvite ? 0 : (isSettled ? 0 : netBalance),
+                    BadgeText = isPendingInvite ? "Pending" : (isSettled ? "Settled up" : (netBalance > 0 ? "Owed" : "Owe")),
+                    BadgeAmount = (isPendingInvite || isSettled) ? 0 : Math.Abs(netBalance),
+                    IsSettleShow = !isPendingInvite && member.ApplicationUserId == currentUserId
                 });
             }
 
