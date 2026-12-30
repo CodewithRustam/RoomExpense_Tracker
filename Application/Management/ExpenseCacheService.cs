@@ -39,6 +39,7 @@ namespace Services.Management
             foreach (var uid in userIds)
             {
                 keysToInvalidate.Add(CacheHelper.GetRoomsUserKey(uid));
+                keysToInvalidate.Add(CacheHelper.GetPortfolioKey(uid));
                 AddDashboardInvalidationKeys(keysToInvalidate, roomId, uid);
             }
 
@@ -55,6 +56,7 @@ namespace Services.Management
                     foreach (var uid in userIds)
                     {
                         keysToInvalidate.Add(CacheHelper.GetUserExpensesKey(uid, month));
+                        keysToInvalidate.Add(CacheHelper.GetUserHistoryBaseKey(uid, month));
                         keysToInvalidate.Add(CacheHelper.GetRoomLedgerKey(roomId, uid, month));
                     }
                 }
@@ -226,6 +228,76 @@ namespace Services.Management
                 expectedEpoch);
         }
 
+        public long GetPortfolioEpoch(string userId)
+        {
+            if (string.IsNullOrWhiteSpace(userId))
+                return 0;
+
+            return _cacheStore.GetEpoch(CacheHelper.GetPortfolioKey(userId));
+        }
+
+        public bool TryGetPortfolio(string userId, out PortfolioOverviewResponse? response)
+        {
+            if (string.IsNullOrWhiteSpace(userId))
+            {
+                response = null;
+                return false;
+            }
+
+            return _cacheStore.TryGetValue(CacheHelper.GetPortfolioKey(userId), out response);
+        }
+
+        public void SetPortfolio(string userId, PortfolioOverviewResponse response, long? expectedEpoch = null)
+        {
+            if (string.IsNullOrWhiteSpace(userId) || response == null)
+                return;
+
+            _cacheStore.Set(
+                CacheHelper.GetPortfolioKey(userId),
+                response,
+                DashboardAnalyticsTtl,
+                expectedEpoch);
+        }
+
+        public long GetUserHistoryBaseEpoch(string userId, DateTime targetMonth)
+        {
+            if (string.IsNullOrWhiteSpace(userId))
+                return 0;
+
+            return _cacheStore.GetEpoch(CacheHelper.GetUserHistoryBaseKey(userId, targetMonth));
+        }
+
+        public bool TryGetUserHistoryBase(string userId, DateTime targetMonth, out List<HistoryFeedItemDto>? response)
+        {
+            if (string.IsNullOrWhiteSpace(userId))
+            {
+                response = null;
+                return false;
+            }
+
+            if (_cacheStore.TryGetValue<IReadOnlyList<HistoryFeedItemDto>>(CacheHelper.GetUserHistoryBaseKey(userId, targetMonth), out var cached) && cached != null)
+            {
+                response = cached.ToList();
+                return true;
+            }
+
+            response = null;
+            return false;
+        }
+
+        public void SetUserHistoryBase(string userId, DateTime targetMonth, List<HistoryFeedItemDto> response, long? expectedEpoch = null)
+        {
+            if (string.IsNullOrWhiteSpace(userId) || response == null)
+                return;
+
+            var snapshot = response.ToList().AsReadOnly();
+            _cacheStore.Set(
+                CacheHelper.GetUserHistoryBaseKey(userId, targetMonth),
+                (IReadOnlyList<HistoryFeedItemDto>)snapshot,
+                UserExpensesTtl,
+                expectedEpoch);
+        }
+
         internal static void ClearRoomAndUserMonthCaches(IAppCacheStore cacheStore, int roomId, DateTime month, IEnumerable<string?> affectedUserIds)
         {
             var keysToInvalidate = new List<string>
@@ -236,7 +308,9 @@ namespace Services.Management
             foreach (var uid in NormalizeUserIds(affectedUserIds))
             {
                 keysToInvalidate.Add(CacheHelper.GetRoomsUserKey(uid));
+                keysToInvalidate.Add(CacheHelper.GetPortfolioKey(uid));
                 keysToInvalidate.Add(CacheHelper.GetUserExpensesKey(uid, month));
+                keysToInvalidate.Add(CacheHelper.GetUserHistoryBaseKey(uid, month));
                 keysToInvalidate.Add(CacheHelper.GetRoomLedgerKey(roomId, uid, month));
                 AddDashboardInvalidationKeys(keysToInvalidate, roomId, uid);
             }

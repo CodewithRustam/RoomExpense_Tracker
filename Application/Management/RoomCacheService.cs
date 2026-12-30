@@ -50,7 +50,11 @@
             if (string.IsNullOrWhiteSpace(userId))
                 return;
 
-            _cacheStore.Invalidate(CacheHelper.GetRoomsUserKey(userId));
+            _cacheStore.InvalidateRange(new[]
+            {
+                CacheHelper.GetRoomsUserKey(userId),
+                CacheHelper.GetPortfolioKey(userId)
+            });
         }
 
         public void ClearRoomsCache(IEnumerable<string?> userIds)
@@ -60,7 +64,11 @@
 
             var keys = userIds
                 .Where(id => !string.IsNullOrWhiteSpace(id))
-                .Select(id => CacheHelper.GetRoomsUserKey(id!));
+                .SelectMany(id => new[]
+                {
+                    CacheHelper.GetRoomsUserKey(id!),
+                    CacheHelper.GetPortfolioKey(id!)
+                });
 
             _cacheStore.InvalidateRange(keys);
         }

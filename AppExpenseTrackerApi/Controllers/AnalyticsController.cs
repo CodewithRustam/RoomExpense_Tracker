@@ -12,6 +12,13 @@ namespace AppExpenseTrackerApi.Controllers
             _expenseServices = expenseServices;
         }
 
+        [HttpGet("portfolio")]
+        public async Task<IActionResult> GetPortfolio(CancellationToken ct = default)
+        {
+            var response = await _expenseServices.GetPortfolioOverviewAsync(ct);
+            return FromResponse(response);
+        }
+
         [HttpGet("dashboard")]
         public async Task<IActionResult> GetDashboard([FromQuery] int roomId, [FromQuery] string range = "6m", [FromQuery] bool summaryOnly = false, CancellationToken ct = default)
         {

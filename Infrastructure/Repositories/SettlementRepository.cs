@@ -96,5 +96,52 @@ namespace Infrastructure.Repositories
                                                                         && s.SettlementForDate >= startOfMonth
                                                                         && s.SettlementForDate < endOfMonth, ct);
         }
+
+        public async Task<IReadOnlyList<UserSettlementActivityDto>> GetUserSettlementActivityAsync(
+            string userId,
+            DateTime month,
+            CancellationToken ct = default)
+        {
+            var startOfMonth = new DateTime(month.Year, month.Month, 1);
+            var endOfMonth = startOfMonth.AddMonths(1);
+
+            return await (from s in _context.Settlements.AsNoTracking()
+                          join payer in _context.Members.AsNoTracking() on s.MemberId equals payer.MemberId
+                          join receiver in _context.Members.AsNoTracking() on s.PaidToMemberId equals receiver.MemberId
+                          join room in _context.Rooms.AsNoTracking() on s.RoomId equals room.RoomId
+                          where s.SettlementDate >= startOfMonth && s.SettlementDate < endOfMonth
+                                && (payer.ApplicationUserId == userId || receiver.ApplicationUserId == userId)
+                          orderby s.SettlementDate descending, s.SettlementId descending
+                          select new UserSettlementActivityDto
+                          {
+                              SettlementId = s.SettlementId,
+                              RoomId = s.RoomId,
+                              RoomName = room.Name ?? "Room",
+                              Amount = s.Amount,
+                              SettlementDate = s.SettlementDate,
+                              SettlementForDate = s.SettlementForDate,
+                              IsOutgoing = payer.ApplicationUserId == userId,
+                              CounterpartyName = payer.ApplicationUserId == userId
+                                  ? (receiver.Name ?? "Member")
+                                  : (payer.Name ?? "Member"),
+                              IsRemovedRoom = payer.ApplicationUserId == userId
+                                  ? payer.LeftDate != null
+                                  : receiver.LeftDate != null
+                          }).ToListAsync(ct);
+        }
+
+        public async Task<IReadOnlyList<Settlement>> GetRoomsSettlementsSnapshotAsync(
+            IReadOnlyCollection<int> roomIds,
+            DateTime fromDate,
+            CancellationToken ct = default)
+        {
+            if (roomIds == null || roomIds.Count == 0)
+                return Array.Empty<Settlement>();
+
+            return await _context.Settlements
+                .AsNoTracking()
+                .Where(s => roomIds.Contains(s.RoomId) && s.SettlementForDate >= fromDate)
+                .ToListAsync(ct);
+        }
     }
 }

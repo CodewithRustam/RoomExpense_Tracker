@@ -263,6 +263,16 @@ namespace ExpenseTrakcerHepler
             _ => "cat-grad-misc"
         };
 
+        public static string GetColorHexForCategory(string? category) => GetCategoryBucketKey(category) switch
+        {
+            "veg" => "#10b981",
+            "utility" => "#8b5cf6",
+            "dairy" => "#0ea5e9",
+            "cook" => "#f59e0b",
+            "travel" => "#38bdf8",
+            _ => "#64748b"
+        };
+
         private static string Preprocess(string input)
         {
             input = input.ToLowerInvariant();

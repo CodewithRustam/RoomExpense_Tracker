@@ -7,11 +7,25 @@ namespace Services.ViewModels.ApiViewModels
         public string FirstName { get; set; } = string.Empty;
         public string? LastName { get; set; }
         public string FullName { get; set; } = string.Empty;
+        public string Initials { get; set; } = "U";
         public string Email { get; set; } = string.Empty;
         public string? PhoneNumber { get; set; }
         public bool EmailConfirmed { get; set; }
         public bool HasDeviceToken { get; set; }
         public DateTime? UpdatedDate { get; set; }
+    }
+
+    public class AccountSummaryResponse
+    {
+        public UserProfileResponse Profile { get; set; } = null!;
+        public int TotalGroups { get; set; }
+        public int ActiveGroups { get; set; }
+        public int RemovedGroups { get; set; }
+        public decimal PortfolioTotal { get; set; }
+        public decimal AvgPerGroup { get; set; }
+        public int ExpensesLoggedCount { get; set; }
+        public decimal TotalAmountPaid { get; set; }
+        public List<RoomResponse> Rooms { get; set; } = new();
     }
 
     public class UpdateProfileRequest

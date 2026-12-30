@@ -269,6 +269,18 @@ namespace AppExpenseTrackerApi.Controllers
         }
 
         [Authorize]
+        [HttpGet("summary")]
+        public async Task<IActionResult> GetAccountSummary(CancellationToken ct = default)
+        {
+            var userId = GetCurrentUserId();
+            if (string.IsNullOrEmpty(userId))
+                return Unauthorized(ApiResponse.Fail("User is not authenticated."));
+
+            var response = await _accountService.GetAccountSummaryAsync(userId, ct);
+            return FromNotFoundOrBadRequest(response);
+        }
+
+        [Authorize]
         [HttpPut("profile")]
         public async Task<IActionResult> UpdateProfile([FromBody] UpdateProfileRequest request, CancellationToken ct = default)
         {

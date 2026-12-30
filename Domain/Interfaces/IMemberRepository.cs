@@ -34,6 +34,8 @@
 
         Task<IReadOnlyList<Member>> GetTrackedPendingMembersByEmailAsync(string normalizedEmail);
 
+        Task<IReadOnlyList<Member>> GetMembersForRoomsAsync(IReadOnlyCollection<int> roomIds, CancellationToken ct = default);
+
         Task<bool> HasFinancialRecordsAsync(int roomId, int memberId);
     }
 }

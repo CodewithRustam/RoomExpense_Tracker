@@ -180,6 +180,17 @@
                 .ToListAsync();
         }
 
+        public async Task<IReadOnlyList<Member>> GetMembersForRoomsAsync(IReadOnlyCollection<int> roomIds, CancellationToken ct = default)
+        {
+            if (roomIds == null || roomIds.Count == 0)
+                return Array.Empty<Member>();
+
+            return await _context.Members
+                .AsNoTracking()
+                .Where(m => roomIds.Contains(m.RoomId) && !m.IsPending)
+                .ToListAsync(ct);
+        }
+
         public async Task<bool> HasFinancialRecordsAsync(int roomId, int memberId)
         {
             return await _context.Expenses

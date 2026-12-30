@@ -15,5 +15,9 @@
         Task<IReadOnlyList<Settlement>> GetSettlementsForMembers(int roomId, int payerMemberId, int receiverMemberId, DateTime monthStart, DateTime monthEnd);
 
         Task<bool> IsMonthSettledForRoomAsync(int roomId, DateTime month, CancellationToken ct = default);
+
+        Task<IReadOnlyList<UserSettlementActivityDto>> GetUserSettlementActivityAsync(string userId, DateTime month, CancellationToken ct = default);
+
+        Task<IReadOnlyList<Settlement>> GetRoomsSettlementsSnapshotAsync(IReadOnlyCollection<int> roomIds, DateTime fromDate, CancellationToken ct = default);
     }
 }

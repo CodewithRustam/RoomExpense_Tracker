@@ -56,16 +56,97 @@ namespace Infrastructure.Repositories
                           join r in _context.Rooms.AsNoTracking() on e.RoomId equals r.RoomId
                           where m.ApplicationUserId == userId
                                 && e.Date >= startOfMonth && e.Date < endOfMonth
-                          orderby e.Date descending
+                          orderby e.Date descending, e.ExpenseId descending
                           select new UserExpenseDto
                           {
+                              ExpenseId = e.ExpenseId,
+                              RoomId = e.RoomId,
                               Item = e.Item ?? string.Empty,
                               Amount = e.Amount,
                               ExpenseDate = e.Date,
                               MemberName = m.Name!,
                               RoomName = r.Name!,
-                              Category = e.Category
+                              Category = e.Category,
+                              IsRemovedRoom = m.LeftDate != null
                           }).ToListAsync(ct);
+        }
+
+        public async Task<IReadOnlyList<string>> GetUserActivityMonthsAsync(string userId, CancellationToken ct = default)
+        {
+            var memberIds = await _context.Members
+                .AsNoTracking()
+                .Where(m => m.ApplicationUserId == userId)
+                .Select(m => m.MemberId)
+                .ToListAsync(ct);
+
+            if (memberIds.Count == 0)
+                return Array.Empty<string>();
+
+            var expenseMonths = await _context.Expenses
+                .AsNoTracking()
+                .Where(e => memberIds.Contains(e.MemberId))
+                .Select(e => new { e.Date.Year, e.Date.Month })
+                .Distinct()
+                .ToListAsync(ct);
+
+            var settlementMonths = await _context.Settlements
+                .AsNoTracking()
+                .Where(s => memberIds.Contains(s.MemberId) || memberIds.Contains(s.PaidToMemberId))
+                .Select(s => new { s.SettlementDate.Year, s.SettlementDate.Month })
+                .Distinct()
+                .ToListAsync(ct);
+
+            return expenseMonths
+                .Concat(settlementMonths)
+                .Select(x => (x.Year, x.Month))
+                .Distinct()
+                .OrderByDescending(x => x.Year)
+                .ThenByDescending(x => x.Month)
+                .Select(x => $"{x.Year:D4}-{x.Month:D2}")
+                .ToList();
+        }
+
+        public async Task<UserLifetimeStatsDto> GetUserLifetimeStatsAsync(string userId, CancellationToken ct = default)
+        {
+            if (string.IsNullOrEmpty(userId))
+                return new UserLifetimeStatsDto();
+
+            var memberIds = await _context.Members
+                .AsNoTracking()
+                .Where(m => m.ApplicationUserId == userId)
+                .Select(m => m.MemberId)
+                .ToListAsync(ct);
+
+            if (memberIds.Count == 0)
+                return new UserLifetimeStatsDto();
+
+            var stats = await _context.Expenses
+                .AsNoTracking()
+                .Where(e => memberIds.Contains(e.MemberId))
+                .GroupBy(_ => 1)
+                .Select(g => new UserLifetimeStatsDto
+                {
+                    ExpensesCount = g.Count(),
+                    TotalPaid = g.Sum(e => e.Amount)
+                })
+                .FirstOrDefaultAsync(ct);
+
+            return stats ?? new UserLifetimeStatsDto();
+        }
+
+        public async Task<IReadOnlyList<Expense>> GetRoomsExpensesSnapshotAsync(
+            IReadOnlyCollection<int> roomIds,
+            DateTime fromDate,
+            CancellationToken ct = default)
+        {
+            if (roomIds == null || roomIds.Count == 0)
+                return Array.Empty<Expense>();
+
+            return await _context.Expenses
+                .AsNoTracking()
+                .Include(e => e.ExpenseSplits)
+                .Where(e => roomIds.Contains(e.RoomId) && e.Date >= fromDate)
+                .ToListAsync(ct);
         }
 
         public async Task<IReadOnlyList<Expense>> GetExpensesForMembers(int roomId, int payerMemberId, int receiverMemberId, DateTime monthStart, DateTime monthEnd)

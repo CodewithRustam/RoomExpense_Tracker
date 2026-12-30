@@ -15,6 +15,8 @@ namespace Services.Interfaces
 
         Task<ApiResponse<UserProfileResponse>> GetProfileAsync(string userId, CancellationToken ct = default);
 
+        Task<ApiResponse<AccountSummaryResponse>> GetAccountSummaryAsync(string userId, CancellationToken ct = default);
+
         Task<ApiResponse<UpdateProfileResponse>> UpdateProfileAsync(
             string userId,
             UpdateProfileRequest request,

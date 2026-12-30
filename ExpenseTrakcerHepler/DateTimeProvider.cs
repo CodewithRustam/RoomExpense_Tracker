@@ -28,6 +28,15 @@ namespace ExpenseTrakcerHepler
         public static DateTime NowIST => TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, _indiaTimeZone);
         public static DateTime TodayIST => NowIST.Date;
         public static DateTime NowUtc => DateTime.UtcNow;
+
+        public static string GetGreetingIST()
+        {
+            int hour = NowIST.Hour;
+            if (hour >= 5 && hour < 12) return "Good Morning,";
+            if (hour >= 12 && hour < 17) return "Good Afternoon,";
+            if (hour >= 17 && hour < 21) return "Good Evening,";
+            return "Good Night,";
+        }
     }
     public class DateTimeParser
     {

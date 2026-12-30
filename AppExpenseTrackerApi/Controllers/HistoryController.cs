@@ -12,6 +12,18 @@ namespace AppExpenseTrackerApi.Controllers
             _expenseServices = expenseServices;
         }
 
+        [HttpGet("feed")]
+        public async Task<IActionResult> GetFeed(
+            [FromQuery] string? month = null,
+            [FromQuery] string type = "all",
+            [FromQuery] int? roomId = null,
+            [FromQuery] string? search = null,
+            CancellationToken ct = default)
+        {
+            var response = await _expenseServices.GetUserHistoryFeedAsync(month, type, roomId, search, ct);
+            return FromResponse(response);
+        }
+
         [HttpGet("months")]
         public async Task<IActionResult> GetMonths(CancellationToken ct = default)
         {

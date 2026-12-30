@@ -20,5 +20,11 @@ namespace Services.Interfaces
         long GetAiInsightsEpoch(int roomId, string userId, string range);
         bool TryGetAiInsights(int roomId, string userId, string range, out AiInsightResponse? response);
         void SetAiInsights(int roomId, string userId, string range, AiInsightResponse response, long? expectedEpoch = null);
+        long GetPortfolioEpoch(string userId);
+        bool TryGetPortfolio(string userId, out PortfolioOverviewResponse? response);
+        void SetPortfolio(string userId, PortfolioOverviewResponse response, long? expectedEpoch = null);
+        long GetUserHistoryBaseEpoch(string userId, DateTime targetMonth);
+        bool TryGetUserHistoryBase(string userId, DateTime targetMonth, out List<HistoryFeedItemDto>? response);
+        void SetUserHistoryBase(string userId, DateTime targetMonth, List<HistoryFeedItemDto> response, long? expectedEpoch = null);
     }
 }

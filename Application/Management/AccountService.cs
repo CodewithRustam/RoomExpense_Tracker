@@ -7,6 +7,8 @@ namespace Services.Management
         private readonly IRefreshTokenRepository _refreshTokenRepo;
         private readonly IUserDeviceRepository _userDeviceRepo;
         private readonly IExpenseRepository _expenseRepo;
+        private readonly IRoomRepository _roomRepo;
+        private readonly IRoomMapper _roomMapper;
         private readonly IRoomCacheService _roomCacheService;
         private readonly IExpenseCacheService _expenseCacheService;
         private readonly ITokenService _tokenService;
@@ -18,6 +20,8 @@ namespace Services.Management
             IRefreshTokenRepository refreshTokenRepo,
             IUserDeviceRepository userDeviceRepo,
             IExpenseRepository expenseRepo,
+            IRoomRepository roomRepo,
+            IRoomMapper roomMapper,
             IRoomCacheService roomCacheService,
             IExpenseCacheService expenseCacheService,
             ITokenService tokenService,
@@ -28,6 +32,8 @@ namespace Services.Management
             _refreshTokenRepo = refreshTokenRepo;
             _userDeviceRepo = userDeviceRepo;
             _expenseRepo = expenseRepo;
+            _roomRepo = roomRepo;
+            _roomMapper = roomMapper;
             _roomCacheService = roomCacheService;
             _expenseCacheService = expenseCacheService;
             _tokenService = tokenService;
@@ -115,6 +121,51 @@ namespace Services.Management
 
             bool hasDevice = await _userDeviceRepo.HasDeviceForUserAsync(userId, ct) || !string.IsNullOrWhiteSpace(user.DeviceToken);
             return ApiResponse<UserProfileResponse>.SuccessRes(MapProfile(user, hasDevice), "Profile retrieved successfully.");
+        }
+
+        public async Task<ApiResponse<AccountSummaryResponse>> GetAccountSummaryAsync(string userId, CancellationToken ct = default)
+        {
+            var user = await _userManager.FindByIdAsync(userId);
+            if (user == null || await _userManager.IsLockedOutAsync(user))
+                return ApiResponse<AccountSummaryResponse>.Fail(null, "User not found.");
+
+            bool hasDevice = await _userDeviceRepo.HasDeviceForUserAsync(userId, ct) || !string.IsNullOrWhiteSpace(user.DeviceToken);
+
+            List<RoomResponse> rooms;
+            if (_roomCacheService.TryGetRooms(userId, out var cachedRooms) && cachedRooms != null)
+            {
+                rooms = cachedRooms.ToList();
+            }
+            else
+            {
+                long epoch = _roomCacheService.GetRoomsEpoch(userId);
+                var summaries = await _roomRepo.GetRoomSummariesForUserAsync(userId, ct);
+                rooms = _roomMapper.MapToRoomResponses(summaries).ToList();
+                _roomCacheService.SetRooms(userId, rooms, epoch);
+            }
+
+            var lifetimeStats = await _expenseRepo.GetUserLifetimeStatsAsync(userId, ct);
+
+            int totalGroups = rooms.Count;
+            int activeGroups = rooms.Count(r => !r.IsDisabled);
+            int removedGroups = rooms.Count(r => r.IsDisabled);
+            decimal portfolioTotal = Math.Round(rooms.Sum(r => r.TotalAmount), 2);
+            decimal avgPerGroup = totalGroups > 0 ? Math.Round(portfolioTotal / totalGroups, 2) : 0m;
+
+            var summary = new AccountSummaryResponse
+            {
+                Profile = MapProfile(user, hasDevice),
+                TotalGroups = totalGroups,
+                ActiveGroups = activeGroups,
+                RemovedGroups = removedGroups,
+                PortfolioTotal = portfolioTotal,
+                AvgPerGroup = avgPerGroup,
+                ExpensesLoggedCount = lifetimeStats.ExpensesCount,
+                TotalAmountPaid = Math.Round(lifetimeStats.TotalPaid, 2),
+                Rooms = rooms
+            };
+
+            return ApiResponse<AccountSummaryResponse>.SuccessRes(summary, "Account summary retrieved successfully.");
         }
 
         public async Task<ApiResponse<UpdateProfileResponse>> UpdateProfileAsync(
@@ -330,18 +381,31 @@ namespace Services.Management
             };
         }
 
-        private static UserProfileResponse MapProfile(ApplicationUser user, bool hasDeviceToken) => new()
+        private static UserProfileResponse MapProfile(ApplicationUser user, bool hasDeviceToken)
         {
-            Id = user.Id,
-            UserName = user.UserName ?? string.Empty,
-            FirstName = user.FirstName ?? string.Empty,
-            LastName = user.LastName,
-            FullName = user.DisplayName,
-            Email = user.Email ?? string.Empty,
-            PhoneNumber = user.PhoneNumber,
-            EmailConfirmed = user.EmailConfirmed,
-            HasDeviceToken = hasDeviceToken,
-            UpdatedDate = user.UpdatedDate
-        };
+            string displayName = user.DisplayName;
+            return new UserProfileResponse
+            {
+                Id = user.Id,
+                UserName = user.UserName ?? string.Empty,
+                FirstName = user.FirstName ?? string.Empty,
+                LastName = user.LastName,
+                FullName = displayName,
+                Initials = BuildInitials(displayName),
+                Email = user.Email ?? string.Empty,
+                PhoneNumber = user.PhoneNumber,
+                EmailConfirmed = user.EmailConfirmed,
+                HasDeviceToken = hasDeviceToken,
+                UpdatedDate = user.UpdatedDate
+            };
+        }
+
+        private static string BuildInitials(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return "U";
+            var parts = name.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 1) return parts[0][..1].ToUpperInvariant();
+            return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[^1][0])}";
+        }
     }
 }

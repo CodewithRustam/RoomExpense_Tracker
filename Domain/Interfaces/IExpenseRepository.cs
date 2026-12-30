@@ -10,6 +10,12 @@ namespace Domain.Interfaces
 
         Task<IReadOnlyList<UserExpenseDto>> GetUserExpenses(string userId, DateTime month, CancellationToken ct = default);
 
+        Task<IReadOnlyList<string>> GetUserActivityMonthsAsync(string userId, CancellationToken ct = default);
+
+        Task<UserLifetimeStatsDto> GetUserLifetimeStatsAsync(string userId, CancellationToken ct = default);
+
+        Task<IReadOnlyList<Expense>> GetRoomsExpensesSnapshotAsync(IReadOnlyCollection<int> roomIds, DateTime fromDate, CancellationToken ct = default);
+
         Task<IReadOnlyList<Expense>> GetExpensesForMembers(int roomId, int payerMemberId, int receiverMemberId, DateTime monthStart, DateTime monthEnd);
 
         Task<IReadOnlyList<Expense>> GetRoomExpensesInRangeAsync(int roomId, DateTime startDate, DateTime endDateExclusive, CancellationToken ct = default);
