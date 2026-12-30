@@ -67,31 +67,32 @@ namespace Services.Management
             if (rawText.Length > 300)
                 rawText = rawText[..300];
 
-            // Resolve rooms/members from UI hints when present, otherwise fetch lightweight context safely.
-            var rooms = request.Rooms?.Where(r => r.RoomId > 0 && !string.IsNullOrWhiteSpace(r.Name)).ToList();
-            if (rooms == null || rooms.Count == 0)
-            {
-                var userRooms = await _roomServices.GetRoomsForCurrentUser(ct);
-                rooms = userRooms
-                    .Where(r => r.RoomId > 0 && !string.IsNullOrWhiteSpace(r.Name))
-                    .Select(r => new AiRoomHint { RoomId = r.RoomId, Name = r.Name! })
-                    .ToList();
-            }
+            // Always resolve authoritative rooms & members from the backend for the authenticated user
+            var userRooms = await _roomServices.GetRoomsForCurrentUser(ct);
+            var rooms = userRooms
+                .Where(r => r.RoomId > 0 && !r.IsDisabled && !string.IsNullOrWhiteSpace(r.Name))
+                .Select(r => new AiRoomHint { RoomId = r.RoomId, Name = r.Name! })
+                .ToList();
 
-            var targetRoomId = request.RoomId ?? rooms.FirstOrDefault()?.RoomId;
-            var localParsed = ParseLocally(rawText, targetRoomId, rooms, request.Members);
+            var requestedRoomId = request.RoomId.HasValue && rooms.Any(r => r.RoomId == request.RoomId.Value)
+                ? request.RoomId
+                : rooms.FirstOrDefault()?.RoomId;
 
-            // Re-resolve DB members only if UI did not provide members and target room is known
-            var members = request.Members;
-            if ((members == null || members.Count == 0) && localParsed.RoomId.HasValue && localParsed.RoomId.Value > 0)
+            var localParsed = ParseLocally(rawText, requestedRoomId, rooms, null);
+
+            List<AiMemberHint>? members = null;
+            if (localParsed.RoomId.HasValue && localParsed.RoomId.Value > 0 && rooms.Any(r => r.RoomId == localParsed.RoomId.Value))
             {
                 var dbMembers = await _memberRepository.GetMembersByRoomId(localParsed.RoomId.Value, userId, ct);
-                members = dbMembers.Select(m => new AiMemberHint
-                {
-                    MemberId = m.MemberId,
-                    Name = m.Name ?? $"Member {m.MemberId}",
-                    IsCurrentUser = string.Equals(m.ApplicationUserId, userId, StringComparison.Ordinal)
-                }).ToList();
+                members = dbMembers
+                    .Where(m => !m.IsPending && m.LeftDate == null)
+                    .Select(m => new AiMemberHint
+                    {
+                        MemberId = m.MemberId,
+                        Name = m.Name ?? $"Member {m.MemberId}",
+                        IsCurrentUser = string.Equals(m.ApplicationUserId, userId, StringComparison.Ordinal)
+                    })
+                    .ToList();
 
                 if (members.Count > 0)
                 {

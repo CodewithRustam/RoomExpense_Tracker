@@ -49,6 +49,9 @@ namespace Services.Management
                 PayerId = e.PayerId,
                 Category = e.Category ?? string.Empty,
                 IconName = CategoryMapper.GetIconForCategory(e.Category ?? string.Empty),
+                CategoryBucket = CategoryMapper.GetCategoryBucketKey(e.Category),
+                BadgeClass = CategoryMapper.GetBadgeClassForCategory(e.Category),
+                GradientClass = CategoryMapper.GetGradientClassForCategory(e.Category),
                 IsEditShow = e.ApplicationUserId == currentUserId && !isMonthSettled,
                 SplitType = (int)e.SplitType,
                 Splits = e.Splits?.Select(s => new ExpenseSplitDto

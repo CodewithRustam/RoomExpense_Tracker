@@ -15,5 +15,9 @@
         public string? IconName { get; set; }
         public string? Status { get; set; }
         public string? Month { get; set; }
+        public string? LatestActiveMonthCode { get; set; }
+        public bool IsDisabled { get; set; }
+        public bool CanAddExpense { get; set; }
+        public bool IsPreferred { get; set; }
     }
 }

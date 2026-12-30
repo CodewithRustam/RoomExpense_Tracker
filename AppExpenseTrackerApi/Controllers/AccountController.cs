@@ -333,6 +333,55 @@ namespace AppExpenseTrackerApi.Controllers
             return Ok(response.Data);
         }
 
+        [Authorize]
+        [HttpPost("support-feedback")]
+        public async Task<IActionResult> SubmitSupportFeedback([FromBody] SupportFeedbackRequest request)
+        {
+            if (!ModelState.IsValid)
+                return BadRequest(ApiResponse<List<string>>.Fail(GetModelStateErrors(), "Validation failed."));
+
+            var userId = GetCurrentUserId();
+            if (string.IsNullOrEmpty(userId))
+                return Unauthorized(ApiResponse.Fail("User is not authenticated."));
+
+            if (_rateLimitService.IsRateLimited($"RateLimit_SupportFeedback_User_{userId}", 5, TimeSpan.FromMinutes(5)))
+            {
+                return StatusCode(
+                    StatusCodes.Status429TooManyRequests,
+                    ApiResponse.Fail("Too many feedback submissions. Please try again in a few minutes."));
+            }
+
+            var user = await _userManager.FindByIdAsync(userId);
+            if (user == null)
+                return Unauthorized(ApiResponse.Fail("User not found."));
+
+            string supportEmail = _configuration["SmtpSettings:SupportEmail"]
+                ?? _configuration["SmtpSettings:FromEmail"]
+                ?? string.Empty;
+
+            if (string.IsNullOrWhiteSpace(supportEmail))
+                return BadRequest(ApiResponse.Fail("Support contact email is not configured."));
+
+            string safeCategory = System.Net.WebUtility.HtmlEncode(request.Category.Trim().ToUpperInvariant());
+            string safeMessage = System.Net.WebUtility.HtmlEncode(request.Message.Trim()).Replace("\n", "<br/>");
+            string safeName = System.Net.WebUtility.HtmlEncode(user.DisplayName);
+            string safeEmail = System.Net.WebUtility.HtmlEncode(user.Email ?? "N/A");
+            string safeVersion = System.Net.WebUtility.HtmlEncode(request.AppVersion ?? "unknown");
+
+            string subject = $"[SplitX App Feedback] {safeCategory} - {user.DisplayName}";
+            string htmlBody = $@"
+                <h3>SplitX Support Feedback</h3>
+                <p><strong>Category:</strong> {safeCategory}</p>
+                <p><strong>User:</strong> {safeName} ({safeEmail})</p>
+                <p><strong>App Version:</strong> {safeVersion}</p>
+                <p><strong>Submitted (IST):</strong> {DateTimeProvider.NowIST:yyyy-MM-dd HH:mm}</p>
+                <hr/>
+                <p>{safeMessage}</p>";
+
+            await _emailSender.SendEmailAsync(supportEmail, subject, htmlBody);
+            return Ok(ApiResponse.SuccessRes("Thank you! Your feedback has been sent to support."));
+        }
+
         #region Helpers
 
         private List<string> GetModelStateErrors()

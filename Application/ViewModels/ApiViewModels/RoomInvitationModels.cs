@@ -20,5 +20,6 @@ namespace Services.ViewModels.ApiViewModels
         public DateTime? AcceptedAt { get; set; }
         public DateTime CreatedDate { get; set; }
         public string InviterName { get; set; } = string.Empty;
+        public string? InviteUrl { get; set; }
     }
 }

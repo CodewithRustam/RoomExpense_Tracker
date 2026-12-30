@@ -229,6 +229,40 @@ namespace ExpenseTrakcerHepler
             return categoryIcons.TryGetValue(category, out var icon) ? icon : categoryIcons["Miscellaneous"];
         }
 
+        public static string GetCategoryBucketKey(string? category)
+        {
+            var c = category?.ToLowerInvariant() ?? string.Empty;
+            if (c.Contains("veg") || c.Contains("fruit")) return "veg";
+            if (c.Contains("util") || c.Contains("bill") || c.Contains("power") || c.Contains("electric")) return "utility";
+            if (c.Contains("dairy") || c.Contains("milk") || c.Contains("curd")) return "dairy";
+            if (c.Contains("cook") || c.Contains("essential") || c.Contains("masala") || c.Contains("grain")
+                || c.Contains("rice") || c.Contains("food") || c.Contains("pulse") || c.Contains("meat")
+                || c.Contains("chicken") || c.Contains("non-veg") || c.Contains("beverage") || c.Contains("dessert"))
+                return "cook";
+            if (c.Contains("travel")) return "travel";
+            return "misc";
+        }
+
+        public static string GetBadgeClassForCategory(string? category) => GetCategoryBucketKey(category) switch
+        {
+            "veg" => "badge-veg",
+            "utility" => "badge-utility",
+            "dairy" => "badge-dairy",
+            "cook" => "badge-cook",
+            "misc" => "badge-misc",
+            _ => "badge-default"
+        };
+
+        public static string GetGradientClassForCategory(string? category) => GetCategoryBucketKey(category) switch
+        {
+            "veg" => "cat-grad-veg",
+            "utility" => "cat-grad-util",
+            "dairy" => "cat-grad-dairy",
+            "cook" => "cat-grad-cook",
+            "travel" => "cat-grad-travel",
+            _ => "cat-grad-misc"
+        };
+
         private static string Preprocess(string input)
         {
             input = input.ToLowerInvariant();

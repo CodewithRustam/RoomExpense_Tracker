@@ -623,6 +623,8 @@ namespace Services.Management
                     ? name
                     : (i.Room?.CreatedByUser?.DisplayName ?? "A friend");
 
+                var baseUrl = (_configuration["FrontendSettings:BaseUrl"] ?? "https://splitx-exp.netlify.app").TrimEnd('/');
+
                 return new RoomInvitationItemResponse
                 {
                     Id = i.Id,
@@ -635,7 +637,10 @@ namespace Services.Management
                     ExpiresAt = i.ExpiresAt,
                     AcceptedAt = i.AcceptedAt,
                     CreatedDate = i.CreatedDate,
-                    InviterName = inviterName
+                    InviterName = inviterName,
+                    InviteUrl = exposeToken && !string.IsNullOrWhiteSpace(i.Token)
+                        ? $"{baseUrl}/join-room?token={i.Token}"
+                        : null
                 };
             }).ToList();
         }

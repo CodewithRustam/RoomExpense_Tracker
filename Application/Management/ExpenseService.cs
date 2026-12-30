@@ -267,6 +267,11 @@ namespace Services.Management
                 RoomId = roomId,
                 TotalMonthlyExpense = expenses.Sum(e => e.Amount),
                 SelectedMonth = $"{currentExpenseMonth.Year:D4}-{currentExpenseMonth.Month:D2}",
+                SelectedMonthLabel = currentExpenseMonth.ToString("MMMM yyyy", CultureInfo.InvariantCulture),
+                ServerTodayIst = DateTimeProvider.TodayIST.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                CurrentMemberId = membership.MemberId,
+                IsCurrentUserRemoved = membership.LeftDate.HasValue,
+                CanAddExpense = !membership.LeftDate.HasValue,
                 TotalCount = mappedExpenses.Count,
                 Expenses = mappedExpenses
             };
@@ -281,8 +286,19 @@ namespace Services.Management
             {
                 var roomHeader = await _roomRepo.GetRoomHeaderInfoAsync(roomId, ct);
                 response.CreatedByUserId = roomHeader?.CreatedByUserId;
+                response.IsRoomCreator = string.Equals(roomHeader?.CreatedByUserId, userId, StringComparison.Ordinal);
                 response.RoomName = roomHeader?.Name ?? string.Empty;
-                response.AvailableMonths = (await _expenseRepo.GetExpenseMonths(roomId, maxMonthExclusive, ct)).ToList();
+                var availableMonths = (await _expenseRepo.GetExpenseMonths(roomId, maxMonthExclusive, ct)).ToList();
+                response.AvailableMonths = availableMonths;
+                response.AvailableMonthOptions = availableMonths
+                    .Select(code =>
+                    {
+                        var label = DateTimeParser.ParseMonthYear(code, out var parsed)
+                            ? parsed.ToString("MMMM yyyy", CultureInfo.InvariantCulture)
+                            : code;
+                        return new MonthOptionDto { Code = code, Label = label };
+                    })
+                    .ToList();
             }
 
             _cacheService.SetRoomLedger(roomId, userId!, currentExpenseMonth, response, epoch);
@@ -303,11 +319,11 @@ namespace Services.Management
                 ? new DateTime(membership.LeftDate.Value.Year, membership.LeftDate.Value.Month, 1).AddMonths(1)
                 : null;
 
+            DateTime? latestActiveDate = await _expenseRepo.GetLatestExpenseDateAsync(roomId, maxMonthExclusive, ct);
             DateTime targetMonth;
             if (string.IsNullOrWhiteSpace(month))
             {
-                DateTime latest = await _expenseRepo.GetLatestExpenseDateAsync(roomId, maxMonthExclusive, ct)
-                    ?? (membership.LeftDate ?? DateTimeProvider.NowIST);
+                DateTime latest = latestActiveDate ?? (membership.LeftDate ?? DateTimeProvider.NowIST);
                 targetMonth = new DateTime(latest.Year, latest.Month, 1);
             }
             else if (!DateTimeParser.ParseMonthYear(month, out targetMonth))
@@ -315,37 +331,111 @@ namespace Services.Management
                 return ApiResponse.Fail(ExpenseMessages.InvalidMonthFormat);
             }
 
+            bool isRemoved = membership.LeftDate.HasValue;
             if (maxMonthExclusive.HasValue && targetMonth >= maxMonthExclusive.Value)
             {
-                return ApiResponse<MonthlyExpensesTrendResponse>.SuccessRes(new MonthlyExpensesTrendResponse
-                {
-                    Months = new List<string> { targetMonth.ToString("MMMM yyyy") },
-                    Members = new List<MemberExpenses>(),
-                    CategoryExpenses = new List<CategoryMonthlyExpense>(),
-                    TopSpends = new List<TopSpend>()
-                }, ExpenseMessages.SuccessFetch);
+                return ApiResponse<MonthlyExpensesTrendResponse>.SuccessRes(
+                    BuildMonthlyTrendResponse(
+                        targetMonth,
+                        new List<MemberExpenses>(),
+                        new List<CategoryMonthlyExpense>(),
+                        new List<TopSpend>(),
+                        latestActiveDate,
+                        isRemoved),
+                    ExpenseMessages.SuccessFetch);
             }
 
-            if (_cacheService.TryGetMonthlyTrend(roomId, targetMonth, out var cachedResponse))
-                return ApiResponse<MonthlyExpensesTrendResponse>.SuccessRes(cachedResponse!, ExpenseMessages.SuccessFetch);
+            if (_cacheService.TryGetMonthlyTrend(roomId, targetMonth, out var cachedResponse) && cachedResponse != null)
+            {
+                return ApiResponse<MonthlyExpensesTrendResponse>.SuccessRes(
+                    BuildMonthlyTrendResponse(
+                        targetMonth,
+                        cachedResponse.Members,
+                        cachedResponse.CategoryExpenses,
+                        cachedResponse.TopSpends,
+                        latestActiveDate,
+                        isRemoved),
+                    ExpenseMessages.SuccessFetch);
+            }
 
             long epoch = _cacheService.GetMonthlyTrendEpoch(roomId, targetMonth);
 
             var (memberDtos, categoryDtos, topSpendsDtos) = await _expenseRepo.GetMonthlyExpensesTrendAsync(roomId, targetMonth);
 
-            var response = new MonthlyExpensesTrendResponse
+            var mappedMembers = memberDtos.Select(m => new MemberExpenses
             {
-                Months = new List<string> { targetMonth.ToString("MMMM yyyy") },
-                Members = memberDtos.Select(m => new MemberExpenses { Name = m.Name, MonthlyExpenses = new List<decimal> { m.TotalExpense } }).ToList(),
-                CategoryExpenses = categoryDtos.Select(c => new CategoryMonthlyExpense { CategoryName = c.Category, MonthlyTotals = new List<decimal> { c.TotalAmount }, IconName = CategoryMapper.GetIconForCategory(c.Category) }).ToList(),
-                TopSpends = topSpendsDtos.Select(t => new TopSpend { CategoryName = t.Category, MonthlyTotals = new List<decimal> { t.TotalAmount }, TotalAmount = t.TotalAmount, IconName = CategoryMapper.GetIconForCategory(t.Category) }).ToList()
-            };
+                Name = m.Name,
+                MonthlyExpenses = new List<decimal> { m.TotalExpense }
+            }).ToList();
+
+            var mappedCategories = categoryDtos.Select(c => new CategoryMonthlyExpense
+            {
+                CategoryName = c.Category,
+                MonthlyTotals = new List<decimal> { c.TotalAmount },
+                IconName = CategoryMapper.GetIconForCategory(c.Category)
+            }).ToList();
+
+            var mappedTopSpends = topSpendsDtos.Select(t => new TopSpend
+            {
+                CategoryName = t.Category,
+                MonthlyTotals = new List<decimal> { t.TotalAmount },
+                TotalAmount = t.TotalAmount,
+                IconName = CategoryMapper.GetIconForCategory(t.Category)
+            }).ToList();
+
+            var response = BuildMonthlyTrendResponse(
+                targetMonth,
+                mappedMembers,
+                mappedCategories,
+                mappedTopSpends,
+                latestActiveDate,
+                isRemoved);
 
             if (memberDtos.Count > 0 || categoryDtos.Count > 0 || topSpendsDtos.Count > 0)
             {
                 _cacheService.SetMonthlyTrend(roomId, targetMonth, response, epoch);
             }
             return ApiResponse<MonthlyExpensesTrendResponse>.SuccessRes(response, ExpenseMessages.SuccessFetch);
+        }
+
+        private static MonthlyExpensesTrendResponse BuildMonthlyTrendResponse(
+            DateTime targetMonth,
+            List<MemberExpenses> members,
+            List<CategoryMonthlyExpense> categories,
+            List<TopSpend> topSpends,
+            DateTime? latestActiveDate,
+            bool isRemovedMember)
+        {
+            var topCat = categories
+                .OrderByDescending(c => c.MonthlyTotals.FirstOrDefault())
+                .FirstOrDefault();
+            var topSpender = members
+                .OrderByDescending(m => m.MonthlyExpenses.FirstOrDefault())
+                .FirstOrDefault();
+            decimal monthlyTotal = members.Sum(m => m.MonthlyExpenses.FirstOrDefault());
+
+            bool hasData = members.Any(m => m.MonthlyExpenses.FirstOrDefault() > 0)
+                || categories.Any(c => c.MonthlyTotals.FirstOrDefault() > 0);
+
+            return new MonthlyExpensesTrendResponse
+            {
+                Months = new List<string> { targetMonth.ToString("MMMM yyyy", CultureInfo.InvariantCulture) },
+                SelectedMonthCode = targetMonth.ToString("yyyy-MM", CultureInfo.InvariantCulture),
+                SelectedMonthLabel = targetMonth.ToString("MMMM yyyy", CultureInfo.InvariantCulture),
+                MonthlyTotal = Math.Round(monthlyTotal, 2),
+                TopCategoryName = topCat?.CategoryName,
+                TopCategoryAmount = topCat?.MonthlyTotals.FirstOrDefault() ?? 0m,
+                TopCategoryIcon = topCat?.IconName,
+                TopSpenderName = topSpender?.Name,
+                TopSpenderAmount = topSpender?.MonthlyExpenses.FirstOrDefault() ?? 0m,
+                LatestActiveMonthCode = latestActiveDate?.ToString("yyyy-MM", CultureInfo.InvariantCulture),
+                LatestActiveMonthLabel = latestActiveDate?.ToString("MMMM yyyy", CultureInfo.InvariantCulture),
+                HasData = hasData,
+                IsRemovedMember = isRemovedMember,
+                Members = members,
+                CategoryExpenses = categories,
+                TopSpends = topSpends
+            };
         }
 
         public async Task<ApiResponse> GetSettlementDetails(int roomId, int memberId, string month, CancellationToken ct = default)
@@ -729,8 +819,13 @@ namespace Services.Management
 
         private static RoomExpenseResponse PaginateLedger(RoomExpenseResponse source, int? page, int? pageSize)
         {
+            string todayIst = DateTimeProvider.TodayIST.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
             if (!page.HasValue && !pageSize.HasValue)
+            {
+                source.ServerTodayIst = todayIst;
                 return source;
+            }
 
             int resolvedPage = Math.Max(1, page ?? 1);
             int resolvedSize = Math.Clamp(pageSize ?? 50, 1, 200);
@@ -743,9 +838,16 @@ namespace Services.Management
                 RoomId = source.RoomId,
                 RoomName = source.RoomName,
                 AvailableMonths = source.AvailableMonths,
+                AvailableMonthOptions = source.AvailableMonthOptions,
                 SelectedMonth = source.SelectedMonth,
+                SelectedMonthLabel = source.SelectedMonthLabel,
+                ServerTodayIst = todayIst,
                 TotalMonthlyExpense = source.TotalMonthlyExpense,
                 CreatedByUserId = source.CreatedByUserId,
+                CurrentMemberId = source.CurrentMemberId,
+                IsRoomCreator = source.IsRoomCreator,
+                IsCurrentUserRemoved = source.IsCurrentUserRemoved,
+                CanAddExpense = source.CanAddExpense,
                 TotalCount = source.Expenses.Count,
                 Page = resolvedPage,
                 PageSize = resolvedSize,

@@ -137,6 +137,8 @@ namespace Services.Management
                     MemberName = member.Name ?? "Member",
                     JoinedDate = member.JoinedDate,
                     LeftDate = member.LeftDate,
+                    JoinedDateIst = member.JoinedDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    LeftDateIst = member.LeftDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                     IsPending = isPendingInvite,
                     TotalMemberExpense = totalMemberExpense,
                     AmountPaid = amountPaid,

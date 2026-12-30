@@ -63,6 +63,20 @@ namespace Services.ViewModels.ApiViewModels
         public string RefreshToken { get; set; } = string.Empty;
     }
 
+    public class SupportFeedbackRequest
+    {
+        [Required(ErrorMessage = "Category is required.")]
+        [StringLength(32)]
+        public string Category { get; set; } = "general";
+
+        [Required(ErrorMessage = "Feedback message is required.")]
+        [StringLength(2000, MinimumLength = 3, ErrorMessage = "Message must be between 3 and 2000 characters.")]
+        public string Message { get; set; } = string.Empty;
+
+        [StringLength(32)]
+        public string? AppVersion { get; set; }
+    }
+
     public class AuthTokenResponse
     {
         public bool Success { get; set; }

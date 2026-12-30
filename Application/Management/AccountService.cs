@@ -201,12 +201,9 @@ namespace Services.Management
             }
 
             string? clientToken = null;
-            bool isEncrypted = false;
             if (nameChanged)
             {
-                string rawJwt = _tokenService.GenerateJwtToken(user, deviceFingerprint);
-                isEncrypted = !string.IsNullOrWhiteSpace(deviceFingerprint);
-                clientToken = isEncrypted ? _tokenService.EncryptTokenForClient(rawJwt, deviceFingerprint!) : rawJwt;
+                clientToken = _tokenService.GenerateJwtToken(user, deviceFingerprint);
             }
 
             return ApiResponse<UpdateProfileResponse>.SuccessRes(
@@ -214,7 +211,7 @@ namespace Services.Management
                 {
                     Profile = MapProfile(user, hasDeviceNoChange),
                     Token = clientToken,
-                    Encrypted = isEncrypted
+                    Encrypted = false
                 },
                 "Profile updated successfully.");
         }
@@ -321,16 +318,15 @@ namespace Services.Management
             string message)
         {
             string jwt = _tokenService.GenerateJwtToken(user, deviceFingerprint);
-            bool isEncrypted = !string.IsNullOrWhiteSpace(deviceFingerprint);
 
             return new AuthTokenResponse
             {
                 Success = true,
                 Message = message,
-                Token = isEncrypted ? _tokenService.EncryptTokenForClient(jwt, deviceFingerprint!) : jwt,
+                Token = jwt,
                 RefreshToken = rawRefreshToken,
                 ExpiresAt = expiresAt,
-                Encrypted = isEncrypted
+                Encrypted = false
             };
         }
 
